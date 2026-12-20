@@ -86,6 +86,7 @@ pub enum CheckKind {
     DiskIo,
     Download,
     Upload,
+    Dns,
     Application,
 }
 
@@ -96,7 +97,7 @@ impl CheckKind {
             Self::Temperature => "°C",
             Self::Fan => " RPM",
             Self::Download | Self::Upload => " Mbps",
-            Self::Application => " ms",
+            Self::Dns | Self::Application => " ms",
         }
     }
 }

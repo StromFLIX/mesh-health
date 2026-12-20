@@ -32,6 +32,12 @@ class Probes(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif self.path == "/protected":
+            assert not self.headers.get("Authorization")
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Test"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path == "/download":
             if self.headers.get("Range") != f"bytes=0-{TRANSFER_SIZE - 1}":
                 self.send_error(400)
@@ -63,9 +69,10 @@ class Probes(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def process(executable, config, env, log_path):
+def process(executable, config, env, log_path, checks=None):
+    args = [executable, config] if checks is None else [executable, config, checks]
     with log_path.open("wb") as log:
-        child = subprocess.Popen([executable, config], env=env, stdout=log, stderr=subprocess.STDOUT)
+        child = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
             yield child
         except BaseException:
@@ -205,7 +212,19 @@ every_seconds = 1
 timeout_seconds = 2
 source = {{ kind = "application", url = "http://127.0.0.1:{probe_port}/health", expected_status = 200, degraded_statuses = [429] }}
 ''')
-    return vault_cfg, collector_cfg, thermal
+    checks_dir = root / "checks.d"
+    checks_dir.mkdir()
+    (checks_dir / "route.toml").write_text(f'''
+[[checks]]
+id = "protected-route"
+label = "Protected route"
+every_seconds = 2
+initial_delay_seconds = 1
+timeout_seconds = 2
+source = {{ kind = "application", url = "http://127.0.0.1:{probe_port}/protected", expected_status = 401 }}
+''')
+    (checks_dir / "notes.txt").write_text("Only TOML files should be loaded.\n")
+    return vault_cfg, collector_cfg, checks_dir, thermal
 
 
 def main():
@@ -223,7 +242,7 @@ def main():
         root = Path(tmp)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
-        vault_cfg, collector_cfg, temp = fixture(root, port, server.server_port)
+        vault_cfg, collector_cfg, checks_dir, temp = fixture(root, port, server.server_port)
 
         def snapshot():
             status, _, body = request(origin, "/api/v1/status", credential)
@@ -263,10 +282,11 @@ def main():
 
             collector = ExitStack()
             stack.callback(collector.close)
-            collector.enter_context(process(collector_path, collector_cfg, env, root / "collector.log"))
+            collector.enter_context(process(collector_path, collector_cfg, env, root / "collector.log", checks_dir))
             clear = wait_for("all configured probes to report", lambda: state("ok"))
             checks = {check["id"]: check for check in clear["servers"][0]["checks"]}
-            assert len(checks) == 9 and clear["issues"] == []
+            assert len(checks) == 10 and clear["issues"] == []
+            assert checks["protected-route"]["http_status"] == 401 and checks["protected-route"]["health"] == "ok"
             assert 0 <= checks["cpu"]["value"] <= 100
             assert 0 <= checks["memory"]["value"] <= 100
             assert checks["temperature"]["value"] == 61

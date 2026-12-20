@@ -1,14 +1,15 @@
+use crate::dns::DnsProbe;
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use mesh_health_core::{
-    CheckKind, Limits, MAX_CHECKS, MAX_INTERVAL, required_secret, valid_id, valid_text,
+    CheckKind, Limits, MAX_CHECKS, MAX_INTERVAL, load_config, required_secret, valid_id, valid_text,
 };
 use reqwest::Url;
 use serde::Deserialize;
 use std::{
     collections::HashSet,
-    net::IpAddr,
-    path::{Component, PathBuf},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Deserialize)]
@@ -32,10 +33,48 @@ pub struct Config {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CheckFile {
+    checks: Vec<Check>,
+}
+
+pub fn load_additional_checks(path: &Path) -> Result<Vec<Check>> {
+    let metadata = path
+        .metadata()
+        .with_context(|| format!("read {}", path.display()))?;
+    if !metadata.is_dir() {
+        return Ok(load_config::<CheckFile>(path)?.checks);
+    }
+    let mut files = Vec::new();
+    for entry in path
+        .read_dir()
+        .with_context(|| format!("list {}", path.display()))?
+    {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|ext| ext == "toml") && entry.file_type()?.is_file()
+        {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    let mut checks = Vec::new();
+    for file in files {
+        checks.extend(load_config::<CheckFile>(&file)?.checks);
+        ensure!(
+            checks.len() <= MAX_CHECKS,
+            "additional files contain too many checks"
+        );
+    }
+    Ok(checks)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Check {
     pub id: String,
     pub label: String,
     pub every_seconds: u64,
+    #[serde(default)]
+    pub initial_delay_seconds: u64,
     pub stale_after_seconds: Option<u64>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
@@ -69,6 +108,11 @@ pub enum Source {
         url: String,
         bytes: usize,
     },
+    Dns {
+        name: String,
+        resolver: Option<SocketAddr>,
+        expected_ipv4: Option<Ipv4Addr>,
+    },
     Application {
         url: String,
         expected_status: Option<u16>,
@@ -76,12 +120,16 @@ pub enum Source {
         degraded_statuses: Vec<u16>,
         bearer_token_env: Option<String>,
     },
+    UnconfiguredApplication {
+        reason: String,
+    },
 }
 
 pub struct PreparedCheck {
     pub id: String,
     pub label: String,
     pub every_seconds: u64,
+    pub initial_delay_seconds: u64,
     pub stale_after_seconds: u64,
     pub timeout_seconds: u64,
     pub limits: Limits,
@@ -90,6 +138,8 @@ pub struct PreparedCheck {
 
 pub enum Probe {
     Local(Local),
+    Dns(Box<DnsProbe>),
+    UnconfiguredApplication(String),
     Application {
         url: Url,
         expected_status: Option<u16>,
@@ -195,6 +245,10 @@ impl Check {
             "every_seconds must be 1–{MAX_INTERVAL}"
         );
         ensure!(
+            self.initial_delay_seconds < self.every_seconds,
+            "initial_delay_seconds must be less than every_seconds"
+        );
+        ensure!(
             (1..=120).contains(&self.timeout_seconds),
             "timeout_seconds must be 1–120"
         );
@@ -233,6 +287,18 @@ impl Check {
                 );
                 Probe::Local(Local::DiskIo(device))
             }
+            Source::Dns {
+                name,
+                resolver,
+                expected_ipv4,
+            } => Probe::Dns(Box::new(DnsProbe::new(&name, resolver, expected_ipv4)?)),
+            Source::UnconfiguredApplication { reason } => {
+                ensure!(
+                    valid_text(&reason, 240),
+                    "invalid unconfigured application reason"
+                );
+                Probe::UnconfiguredApplication(reason)
+            }
             Source::Application {
                 url,
                 expected_status,
@@ -240,8 +306,12 @@ impl Check {
                 bearer_token_env,
             } => {
                 ensure!(
-                    expected_status.is_none_or(|s| (200..=299).contains(&s)),
-                    "expected_status must be 2xx"
+                    expected_status.is_none_or(|s| (200..=299).contains(&s) || s == 401),
+                    "expected_status must be 2xx or 401 for a protected route"
+                );
+                ensure!(
+                    expected_status != Some(401) || bearer_token_env.is_none(),
+                    "401 route checks must not send credentials"
                 );
                 ensure!(
                     degraded_statuses.len() <= 16
@@ -280,6 +350,7 @@ impl Check {
             id: self.id,
             label: self.label,
             every_seconds: self.every_seconds,
+            initial_delay_seconds: self.initial_delay_seconds,
             stale_after_seconds,
             timeout_seconds: self.timeout_seconds,
             limits: self.limits,
@@ -299,7 +370,8 @@ impl Probe {
                 Local::DiskSpace(_) => CheckKind::DiskSpace,
                 Local::DiskIo(_) => CheckKind::DiskIo,
             },
-            Self::Application { .. } => CheckKind::Application,
+            Self::Dns(_) => CheckKind::Dns,
+            Self::Application { .. } | Self::UnconfiguredApplication(_) => CheckKind::Application,
             Self::Download { .. } => CheckKind::Download,
             Self::Upload { .. } => CheckKind::Upload,
         }

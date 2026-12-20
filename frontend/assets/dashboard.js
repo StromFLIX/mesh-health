@@ -6,7 +6,7 @@ const states = {
 
 const units = {
   cpu: '%', memory: '%', temperature: '°C', fan: ' RPM', disk_space: '%',
-  disk_io: '%', download: ' Mbps', upload: ' Mbps', application: ' ms',
+  disk_io: '%', download: ' Mbps', upload: ' Mbps', dns: ' ms', application: ' ms',
 };
 const scopeLabels = { server: 'Server issue', application: 'Application issue', reporting: 'Reporting issue' };
 const icons = {

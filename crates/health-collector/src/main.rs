@@ -1,8 +1,9 @@
 mod config;
+mod dns;
 mod linux;
 
 use anyhow::{Context, Result, bail};
-use config::{Config, PreparedCheck, Probe};
+use config::{Config, PreparedCheck, Probe, load_additional_checks};
 use linux::Sampler;
 use mesh_health_core::{
     CheckKind, CheckReport, Health, HistoryEntry, Limits, MAX_BATCH_SAMPLES, Observation, Report,
@@ -15,7 +16,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::{task::JoinSet, time::MissedTickBehavior};
+use tokio::{
+    task::JoinSet,
+    time::{self, MissedTickBehavior},
+};
 use uuid::Uuid;
 
 const QUEUE_SIZE: usize = 1024;
@@ -106,13 +110,21 @@ async fn main() -> Result<()> {
         .next()
         .unwrap_or_else(|| "config/collector.toml".into());
     if path == "--help" || path == "-h" {
-        println!("Usage: health-collector [path/to/collector.toml]");
+        println!(
+            "Usage: health-collector [path/to/collector.toml] [additional-checks file or directory]"
+        );
         return Ok(());
     }
+    let extra = args.next();
     if args.next().is_some() {
-        bail!("expected one configuration path");
+        bail!("expected a collector configuration and at most one additional checks path");
     }
-    let config: Config = load_config(std::path::Path::new(&path))?;
+    let mut config: Config = load_config(std::path::Path::new(&path))?;
+    if let Some(extra) = extra {
+        config
+            .checks
+            .extend(load_additional_checks(std::path::Path::new(&extra))?);
+    }
     let url = config.validate()?;
     let token = required_secret(&config.token_env, 32)?;
     let report_interval = Duration::from_secs(config.report_every_seconds);
@@ -204,7 +216,10 @@ async fn sample_loop(
     client: Client,
 ) {
     let kind = check.probe.kind();
-    let mut interval = tokio::time::interval(Duration::from_secs(check.every_seconds));
+    let mut interval = time::interval_at(
+        time::Instant::now() + Duration::from_secs(check.initial_delay_seconds),
+        Duration::from_secs(check.every_seconds),
+    );
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let timeout = Duration::from_secs(check.timeout_seconds);
     let mut last_health = None;
@@ -233,6 +248,12 @@ async fn sample_loop(
         probe => loop {
             interval.tick().await;
             let sample = network(&client, &probe, timeout, check.limits).await;
+            if matches!(
+                kind,
+                CheckKind::Dns | CheckKind::Download | CheckKind::Upload
+            ) {
+                tracing::info!(check = check.id, health = ?sample.health, value = ?sample.value, unit = kind.unit().trim(), "network measurement");
+            }
             record(&state, index, &check.id, sample, &mut last_health);
         },
     }
@@ -274,6 +295,10 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                         } else if expected_status.map_or_else(|| status.is_success(), |code| code == status.as_u16()) {
                             let mut sample = limits.evaluate(value, kind);
                             sample.http_status = Some(status.as_u16());
+                            if status == StatusCode::UNAUTHORIZED && !response.headers().contains_key(header::WWW_AUTHENTICATE) {
+                                sample.health = Health::Degraded;
+                                sample.detail = Some("Protected endpoint did not send an authentication challenge.".into());
+                            }
                             sample
                         } else {
                             let expectation = expected_status.map_or_else(|| "a 2xx response".into(), |code| format!("HTTP {code}"));
@@ -284,6 +309,11 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                     Err(error) => failed_probe(network_error(&error)),
                 }
             }
+            Probe::Dns(dns) => match dns.check().await {
+                Ok(()) => limits.evaluate(started.elapsed().as_secs_f64() * 1_000.0, kind),
+                Err(reason) => failed_probe(reason),
+            },
+            Probe::UnconfiguredApplication(reason) => Sample::unavailable(reason),
             Probe::Download { url, bytes } => {
                 let response = client.get(url.clone())
                     .header(header::RANGE, format!("bytes=0-{}", bytes - 1))
@@ -322,6 +352,7 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
     }).await {
         Ok(sample) => sample,
         Err(_) if kind == CheckKind::Application => failed_probe("Health endpoint timed out."),
+        Err(_) if kind == CheckKind::Dns => failed_probe("DNS query timed out."),
         Err(_) => failed_probe("Throughput probe timed out."),
     }
 }
@@ -371,6 +402,7 @@ async fn report_loop(
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut was_failing = false;
     let mut has_reported = false;
+    let mut reported_all_checks = false;
     let mut last_failure = None::<String>;
     loop {
         interval.tick().await;
@@ -399,6 +431,18 @@ async fn report_loop(
                     tracing::warn!(
                         dropped,
                         "older samples were dropped from the in-memory backlog"
+                    );
+                }
+                if !reported_all_checks
+                    && report
+                        .checks
+                        .iter()
+                        .all(|check| check.observation.is_some())
+                {
+                    reported_all_checks = true;
+                    tracing::info!(
+                        checks = report.checks.len(),
+                        "vault accepted a report with readings from all configured checks"
                     );
                 }
                 was_failing = false;

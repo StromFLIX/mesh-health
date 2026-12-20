@@ -12,6 +12,7 @@ anyhow = "1"
 axum = "0.8"
 base64 = "0.22"
 bytes = "1"
+hickory-resolver = { version = "0.25.2", default-features = false, features = ["system-config", "tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 rustix = { version = "1", features = ["fs"] }

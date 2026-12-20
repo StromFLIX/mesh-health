@@ -25,6 +25,15 @@ source = { kind = "disk_io", device = "nvme0n1" }
 limits = { warn_above = 85 }
 
 [[checks]]
+id = "dns"
+label = "DNS resolution"
+every_seconds = 60
+timeout_seconds = 5
+# Uses the system DNS servers rather than /etc/hosts. Optionally set
+# resolver = "192.0.2.53:53" or expected_ipv4 = "192.0.2.10" in source.
+source = { kind = "dns", name = "example.com" }
+
+[[checks]]
 id = "download"
 label = "Download"
 every_seconds = 1800
@@ -36,6 +45,8 @@ limits = { warn_below = 30 }
 id = "upload"
 label = "Upload"
 every_seconds = 1800
+# Stagger upload so it does not compete with the download above.
+initial_delay_seconds = 40
 timeout_seconds = 25
 source = { kind = "upload", url = "https://speed.example.com/receive", bytes = 8388608 }
 limits = { warn_below = 10 }

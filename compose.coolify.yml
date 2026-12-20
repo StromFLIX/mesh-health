@@ -43,6 +43,7 @@ services:
       target: collector
     restart: unless-stopped
     network_mode: host
+    command: ["/etc/mesh-health/collector.toml", "/etc/mesh-health/checks.d"]
     depends_on:
       health-vault:
         condition: service_healthy
@@ -51,6 +52,7 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ./etc/mesh-health/collector.toml:/etc/mesh-health/collector.toml:ro
+      - ./etc/mesh-health/checks.d:/etc/mesh-health/checks.d:ro
       # Read only, and do not let a deploy create or manage kernel paths.
       - type: bind
         source: /proc/stat
