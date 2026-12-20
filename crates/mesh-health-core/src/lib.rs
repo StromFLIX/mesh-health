@@ -213,12 +213,30 @@ pub struct Observation {
     pub sample: Sample,
 }
 
+/// Logical application identity within one collector's inventory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationGroup {
+    pub id: String,
+    pub name: String,
+}
+
+impl ApplicationGroup {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(valid_id(&self.id), "invalid application group id");
+        ensure!(valid_text(&self.name, 96), "invalid application group name");
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckReport {
     pub id: String,
     pub label: String,
     pub kind: CheckKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application: Option<ApplicationGroup>,
     pub stale_after_seconds: u64,
     pub observation: Option<Observation>,
 }
@@ -249,6 +267,7 @@ impl Report {
             "too many queued samples"
         );
         let mut ids = std::collections::HashSet::new();
+        let mut names = std::collections::HashMap::new();
         for check in &self.checks {
             ensure!(
                 valid_id(&check.id)
@@ -256,6 +275,19 @@ impl Report {
                     && valid_text(&check.label, 96),
                 "invalid check identity"
             );
+            if let Some(application) = &check.application {
+                ensure!(
+                    check.kind == CheckKind::Application,
+                    "only application checks can be grouped"
+                );
+                application.validate()?;
+                ensure!(
+                    names
+                        .insert(application.id.as_str(), application.name.as_str())
+                        .is_none_or(|name| name == application.name),
+                    "conflicting names for the same application group"
+                );
+            }
             ensure!(
                 (2..=4 * MAX_INTERVAL).contains(&check.stale_after_seconds),
                 "invalid check freshness window"

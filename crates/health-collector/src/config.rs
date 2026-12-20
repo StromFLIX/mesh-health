@@ -2,12 +2,13 @@ use crate::dns::DnsProbe;
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use mesh_health_core::{
-    CheckKind, Limits, MAX_CHECKS, MAX_INTERVAL, load_config, required_secret, valid_id, valid_text,
+    ApplicationGroup, CheckKind, Limits, MAX_CHECKS, MAX_INTERVAL, load_config, required_secret,
+    valid_id, valid_text,
 };
 use reqwest::Url;
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
 };
@@ -29,6 +30,8 @@ pub struct Config {
     #[serde(default = "default_sysfs")]
     pub sysfs: PathBuf,
     pub checks: Vec<Check>,
+    #[serde(default)]
+    pub applications: Vec<ApplicationDefinition>,
 }
 
 #[derive(Deserialize)]
@@ -37,34 +40,76 @@ struct CheckFile {
     checks: Vec<Check>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplicationFile {
+    applications: Vec<ApplicationDefinition>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationDefinition {
+    id: String,
+    name: String,
+    checks: Vec<ApplicationMember>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ApplicationMember {
+    Id(String),
+    Named(NamedMember),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedMember {
+    id: String,
+    label: String,
+}
+
 pub fn load_additional_checks(path: &Path) -> Result<Vec<Check>> {
+    load_entries::<CheckFile, _>(path, |file| file.checks)
+}
+
+pub fn load_applications(path: &Path) -> Result<Vec<ApplicationDefinition>> {
+    load_entries::<ApplicationFile, _>(path, |file| file.applications)
+}
+
+fn load_entries<T: serde::de::DeserializeOwned, E>(
+    path: &Path,
+    entries: impl Fn(T) -> Vec<E>,
+) -> Result<Vec<E>> {
     let metadata = path
         .metadata()
         .with_context(|| format!("read {}", path.display()))?;
-    if !metadata.is_dir() {
-        return Ok(load_config::<CheckFile>(path)?.checks);
-    }
-    let mut files = Vec::new();
-    for entry in path
-        .read_dir()
-        .with_context(|| format!("list {}", path.display()))?
-    {
-        let entry = entry?;
-        if entry.path().extension().is_some_and(|ext| ext == "toml") && entry.file_type()?.is_file()
+    let files = if metadata.is_dir() {
+        let mut files = Vec::new();
+        for entry in path
+            .read_dir()
+            .with_context(|| format!("list {}", path.display()))?
         {
-            files.push(entry.path());
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|ext| ext == "toml")
+                && entry.file_type()?.is_file()
+            {
+                files.push(entry.path());
+            }
         }
-    }
-    files.sort();
-    let mut checks = Vec::new();
+        files.sort();
+        files
+    } else {
+        vec![path.to_path_buf()]
+    };
+    let mut result = Vec::new();
     for file in files {
-        checks.extend(load_config::<CheckFile>(&file)?.checks);
+        result.extend(entries(load_config(&file)?));
         ensure!(
-            checks.len() <= MAX_CHECKS,
-            "additional files contain too many checks"
+            result.len() <= MAX_CHECKS,
+            "additional configuration contains too many entries"
         );
     }
-    Ok(checks)
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -72,6 +117,8 @@ pub fn load_additional_checks(path: &Path) -> Result<Vec<Check>> {
 pub struct Check {
     pub id: String,
     pub label: String,
+    #[serde(skip)]
+    pub application: Option<ApplicationGroup>,
     pub every_seconds: u64,
     #[serde(default)]
     pub initial_delay_seconds: u64,
@@ -128,6 +175,7 @@ pub enum Source {
 pub struct PreparedCheck {
     pub id: String,
     pub label: String,
+    pub application: Option<ApplicationGroup>,
     pub every_seconds: u64,
     pub initial_delay_seconds: u64,
     pub stale_after_seconds: u64,
@@ -179,6 +227,62 @@ fn default_sysfs() -> PathBuf {
 }
 
 impl Config {
+    pub fn apply_applications(&mut self) -> Result<usize> {
+        let mut checks: HashMap<_, _> = self
+            .checks
+            .iter_mut()
+            .map(|check| (check.id.clone(), check))
+            .collect();
+        let mut ids = HashSet::new();
+        for definition in std::mem::take(&mut self.applications) {
+            let group = ApplicationGroup {
+                id: definition.id,
+                name: definition.name,
+            };
+            group.validate()?;
+            ensure!(
+                ids.insert(group.id.clone()),
+                "duplicate application id {}",
+                group.id
+            );
+            ensure!(
+                !definition.checks.is_empty(),
+                "application {} has no checks",
+                group.id
+            );
+            for member in definition.checks {
+                let (id, label) = match member {
+                    ApplicationMember::Id(id) => (id, None),
+                    ApplicationMember::Named(member) => (member.id, Some(member.label)),
+                };
+                ensure!(valid_id(&id), "invalid application member check id");
+                let check = checks.get_mut(&id).with_context(|| {
+                    format!("application {} references missing check {id}", group.id)
+                })?;
+                ensure!(
+                    matches!(
+                        check.source,
+                        Source::Application { .. } | Source::UnconfiguredApplication { .. }
+                    ),
+                    "check {id} is not an application check"
+                );
+                ensure!(
+                    check.application.is_none(),
+                    "check {id} belongs to more than one application"
+                );
+                if let Some(label) = label {
+                    ensure!(
+                        valid_text(&label, 96),
+                        "invalid application check label for {id}"
+                    );
+                    check.label = label;
+                }
+                check.application = Some(group.clone());
+            }
+        }
+        Ok(ids.len())
+    }
+
     pub fn validate(&self) -> Result<Url> {
         ensure!(
             valid_id(&self.id),
@@ -349,6 +453,7 @@ impl Check {
         Ok(PreparedCheck {
             id: self.id,
             label: self.label,
+            application: self.application,
             every_seconds: self.every_seconds,
             initial_delay_seconds: self.initial_delay_seconds,
             stale_after_seconds,
@@ -411,4 +516,72 @@ fn validate_transfer_size(bytes: usize) -> Result<()> {
         "throughput bytes must be 16 KiB–32 MiB per probe"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        let mut config: Config = load_config(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/collector.toml"
+        )))
+        .unwrap();
+        config.applications.push(ApplicationDefinition {
+            id: "mesh-health".into(),
+            name: "Mesh Health".into(),
+            checks: vec![ApplicationMember::Id("vault".into())],
+        });
+        config
+    }
+
+    #[test]
+    fn grouping_preserves_check_identity_and_schedule() {
+        let mut config = config();
+        let before = config
+            .checks
+            .iter()
+            .map(|c| (c.id.clone(), c.every_seconds))
+            .collect::<Vec<_>>();
+        assert_eq!(config.apply_applications().unwrap(), 1);
+        let after = config
+            .checks
+            .iter()
+            .map(|c| (c.id.clone(), c.every_seconds))
+            .collect::<Vec<_>>();
+        assert_eq!(before, after);
+        let vault = config.checks.iter().find(|c| c.id == "vault").unwrap();
+        assert_eq!(vault.application.as_ref().unwrap().id, "mesh-health");
+        assert!(
+            config
+                .checks
+                .iter()
+                .filter(|c| c.id != "vault")
+                .all(|c| c.application.is_none())
+        );
+    }
+
+    #[test]
+    fn grouping_rejects_missing_non_app_and_repeated_checks() {
+        for (id, expected) in [
+            ("missing", "references missing check"),
+            ("cpu", "is not an application check"),
+            ("vault", "belongs to more than one application"),
+        ] {
+            let mut config = config();
+            config.applications.push(ApplicationDefinition {
+                id: "other-app".into(),
+                name: "Other app".into(),
+                checks: vec![ApplicationMember::Id(id.into())],
+            });
+            assert!(
+                config
+                    .apply_applications()
+                    .unwrap_err()
+                    .to_string()
+                    .contains(expected)
+            );
+        }
+    }
 }

@@ -3,7 +3,7 @@ mod dns;
 mod linux;
 
 use anyhow::{Context, Result, bail};
-use config::{Config, PreparedCheck, Probe, load_additional_checks};
+use config::{Config, PreparedCheck, Probe, load_additional_checks, load_applications};
 use linux::Sampler;
 use mesh_health_core::{
     CheckKind, CheckReport, Health, HistoryEntry, Limits, MAX_BATCH_SAMPLES, Observation, Report,
@@ -111,13 +111,14 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "config/collector.toml".into());
     if path == "--help" || path == "-h" {
         println!(
-            "Usage: health-collector [path/to/collector.toml] [additional-checks file or directory]"
+            "Usage: health-collector [collector.toml] [additional-checks file or directory] [applications file or directory]"
         );
         return Ok(());
     }
     let extra = args.next();
+    let applications = args.next();
     if args.next().is_some() {
-        bail!("expected a collector configuration and at most one additional checks path");
+        bail!("expected at most three configuration paths");
     }
     let mut config: Config = load_config(std::path::Path::new(&path))?;
     if let Some(extra) = extra {
@@ -125,7 +126,13 @@ async fn main() -> Result<()> {
             .checks
             .extend(load_additional_checks(std::path::Path::new(&extra))?);
     }
+    if let Some(applications) = applications {
+        config
+            .applications
+            .extend(load_applications(std::path::Path::new(&applications))?);
+    }
     let url = config.validate()?;
+    let application_groups = config.apply_applications()?;
     let token = required_secret(&config.token_env, 32)?;
     let report_interval = Duration::from_secs(config.report_every_seconds);
     let report_timeout = Duration::from_secs(config.report_timeout_seconds);
@@ -147,6 +154,7 @@ async fn main() -> Result<()> {
                 id: check.id.clone(),
                 label: check.label.clone(),
                 kind: check.probe.kind(),
+                application: check.application.clone(),
                 stale_after_seconds: check.stale_after_seconds,
                 observation: None,
             })
@@ -163,6 +171,11 @@ async fn main() -> Result<()> {
     tracing::info!(
         collector = config.id,
         checks = checks.len(),
+        application_groups,
+        grouped_checks = checks
+            .iter()
+            .filter(|check| check.application.is_some())
+            .count(),
         "collector started"
     );
     let roots = Arc::new((config.procfs, config.sysfs));
@@ -483,6 +496,7 @@ mod tests {
                 id: "cpu".into(),
                 label: "CPU".into(),
                 kind: CheckKind::Cpu,
+                application: None,
                 stale_after_seconds: 20,
                 observation: None,
             }],

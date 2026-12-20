@@ -2,7 +2,7 @@ use crate::{
     config::Server,
     store::{LatestCheck, LatestReport, StoredSample},
 };
-use mesh_health_core::{CheckKind, Health};
+use mesh_health_core::{ApplicationGroup, CheckKind, Health};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -38,6 +38,8 @@ pub struct CheckView {
     pub id: String,
     pub label: String,
     pub kind: CheckKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application: Option<ApplicationGroup>,
     pub health: Health,
     pub value: Option<f64>,
     pub http_status: Option<u16>,
@@ -127,7 +129,12 @@ pub fn current(
                         health: check.health,
                         server_id: server.id.clone(),
                         check_id: Some(check.id.clone()),
-                        title: format!("{} · {}", server.name, check.label),
+                        title: match &check.application {
+                            Some(application) => {
+                                format!("{} · {} · {}", server.name, application.name, check.label)
+                            }
+                            None => format!("{} · {}", server.name, check.label),
+                        },
                         detail: check
                             .detail
                             .clone()
@@ -207,6 +214,7 @@ fn check_view(check: LatestCheck, reporting: Reporting, now: u64) -> CheckView {
         id: check.id,
         label: check.label,
         kind: check.kind,
+        application: check.application,
         health,
         value,
         http_status,
@@ -236,6 +244,7 @@ mod tests {
                 id: "check".into(),
                 label: "Check".into(),
                 kind,
+                application: None,
                 stale_after_seconds: 8,
                 history: (kind == CheckKind::Application).then(|| "..x".into()),
                 latest: Some(StoredSample {

@@ -1,6 +1,6 @@
 use crate::timeline;
 use anyhow::{Context, Result};
-use mesh_health_core::{CheckKind, Observation, Report, Sample, unix_ms};
+use mesh_health_core::{ApplicationGroup, CheckKind, Observation, Report, Sample, unix_ms};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +22,8 @@ pub struct LatestCheck {
     pub id: String,
     pub label: String,
     pub kind: CheckKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application: Option<ApplicationGroup>,
     pub stale_after_seconds: u64,
     pub latest: Option<StoredSample>,
     #[serde(skip)]
@@ -205,6 +207,7 @@ impl Db {
                         id: check.id,
                         label: check.label,
                         kind: check.kind,
+                        application: check.application,
                         stale_after_seconds: check.stale_after_seconds,
                         latest,
                         history: None,
@@ -336,6 +339,7 @@ mod tests {
                 id: "cpu".into(),
                 label: "CPU".into(),
                 kind: CheckKind::Cpu,
+                application: None,
                 stale_after_seconds: 45,
                 observation: Some(observation),
             }],
@@ -350,11 +354,17 @@ mod tests {
         let mut report = payload(10);
         report.checks[0].id = "api".into();
         report.checks[0].kind = CheckKind::Application;
+        report.checks[0].application = Some(ApplicationGroup {
+            id: "example".into(),
+            name: "Example".into(),
+        });
         report.history[0].check_id = "api".into();
 
         db.record("host".into(), report.clone(), now + 20, 86_400_000)
             .await
             .unwrap();
+        // Presentation metadata can change without changing the check or sample IDs.
+        report.checks[0].application.as_mut().unwrap().name = "Renamed example".into();
         db.record("host".into(), report, now + step + 100, 86_400_000)
             .await
             .unwrap();
@@ -364,6 +374,7 @@ mod tests {
         let latest = db.latest(vec!["host".into()], range).await.unwrap();
         let check = &latest["host"].checks[0];
         assert!(check.history.as_deref().unwrap().ends_with(".o."));
+        assert_eq!(check.application.as_ref().unwrap().name, "Renamed example");
     }
 
     #[tokio::test]

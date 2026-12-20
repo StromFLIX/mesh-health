@@ -54,6 +54,21 @@ The vault and each collector load a TOML file at startup. Restart the relevant p
 
 The collector buffers up to 1,024 pending samples in RAM. It retries reports in batches of up to 96 queued observations, with a current snapshot on every report; the vault deduplicates history. Older queued samples can be dropped during long outages or if check rates outpace reports; the queue is lost on collector restart. Once stored, history survives vault restarts. There is no alert delivery or HA vault in this draft.
 
+### Application groups
+
+Give related application checks a shared, stable ID in the collector configuration:
+
+```toml
+[[applications]]
+id = "example"
+name = "Example"
+checks = [{ id = "example-api", label = "API" }, "example-web"]
+```
+
+Members reference existing check IDs. The optional `label` changes only the name shown for that check. A group is local to one collector and can include any application checks, regardless of where they run. Checks not assigned to a group are shown individually. The group shows the worst current state among its members; each check keeps its own latency, history, and issue link. Changing group membership does not reset history.
+
+Put `[[applications]]` in the base collector TOML, or load group definitions from a file or directory passed as the third configuration path, after the additional-checks path. Restart the collector to apply changes.
+
 ### App history
 
 Each bar shows the **worst recorded app status** in a time interval. Green is up, red is degraded, and gray means no confirmed reading. A green interval is not a guarantee of continuous availability between checks. Hover, tap, or focus a strip and use the arrow keys for its time and result. The current app status is separate: a recovered app can be up now and still show a red bar from earlier.
@@ -70,7 +85,7 @@ The vault keeps bounded summaries separately from raw samples. For example, the 
 | `GET /api/v1/history/{collector}/{check}?limit=120` | HTTP Basic; recent stored samples, newest first, up to 1,000. |
 | `POST /api/v1/collectors/{collector}/report` | Bearer secret unique to the enrolled collector. |
 
-The status API includes shared `app_history` metadata (window label, first aligned bucket timestamp, duration in milliseconds per bucket, and bucket count). Each application check has a `history` string with one character per bucket, oldest first: `o` up, `w` degraded (including failures recorded as down by older vaults), `?` unconfirmed, and `.` no samples.
+The status API includes shared `app_history` metadata (window label, first aligned bucket timestamp, duration in milliseconds per bucket, and bucket count). Grouped checks include an `application` object with the stable `id` and display `name`. Each application check has a `history` string with one character per bucket, oldest first: `o` up, `w` degraded (including failures recorded as down by older vaults), `?` unconfirmed, and `.` no samples.
 
 Use HTTPS outside local development. Read and write credentials are separate. Keep fleet data on a private network or VPN if possible.
 

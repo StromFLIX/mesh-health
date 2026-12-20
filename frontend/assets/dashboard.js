@@ -34,6 +34,7 @@ const intervalTime = new Intl.DateTimeFormat('en-GB', {
   year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...zone,
 });
 const appId = (server, check) => `app-${server}:${check}`;
+const groupHeadingId = (server, application) => `application-${server}:${application}`;
 const cards = new Map();
 const charts = new WeakMap();
 let refreshSeconds = 5;
@@ -183,7 +184,9 @@ function renderApp(view, check, range, now) {
     status.dataset.state = state;
     view.result.append(status);
   }
-  loadTimeline(view.timeline, check, range, now);
+  loadTimeline(view.timeline, check.application
+    ? { ...check, label: `${check.application.name} · ${check.label}` }
+    : check, range, now);
 }
 
 function historyRange(raw) {
@@ -374,11 +377,13 @@ function createCard(id) {
   head.append(identity, status);
   const metrics = element('dl', 'metrics');
   metrics.setAttribute('aria-label', 'Server metrics');
+  const groups = element('ul', 'app-groups');
+  groups.setAttribute('aria-label', 'Application groups');
   const list = element('ul', 'apps');
   list.setAttribute('aria-label', 'Application checks');
   const empty = element('p', 'no-data');
-  card.append(head, metrics, list, empty);
-  return { card, title, location, status, metrics, list, empty, apps: new Map() };
+  card.append(head, metrics, groups, list, empty);
+  return { card, title, location, status, metrics, groups, list, empty, apps: new Map(), groupViews: new Map() };
 }
 
 function syncText(node, text) {
@@ -394,6 +399,47 @@ function removeMissing(views, keep, key) {
       views.delete(id);
     }
   }
+}
+
+function splitApplications(checks) {
+  const groups = new Map();
+  const standalone = [];
+  for (const check of checks) {
+    if (check.kind !== 'application') continue;
+    if (!check.application) {
+      standalone.push(check);
+      continue;
+    }
+    const { id, name } = check.application;
+    if (!groups.has(id)) groups.set(id, { name, checks: [] });
+    groups.get(id).checks.push(check);
+  }
+  return { groups, standalone };
+}
+
+function createGroup(server, application) {
+  const row = element('li', 'app-group');
+  const header = element('div', 'app-group-header');
+  const title = element('h4');
+  title.id = groupHeadingId(server, application);
+  const count = element('span', 'app-group-count');
+  const status = element('span', 'app-group-status');
+  status.append(dot(), element('span'));
+  header.append(title, count, status);
+  const list = element('ul', 'apps app-group-checks');
+  list.setAttribute('aria-labelledby', title.id);
+  row.append(header, list);
+  return { row, title, count, status, list };
+}
+
+function renderAppRows(views, list, checks, server, range, now) {
+  checks.forEach((check, index) => {
+    let app = views.get(check.id);
+    if (!app) views.set(check.id, app = createApp(server, check.id));
+    renderApp(app, check, range, now);
+    const next = list.children[index] ?? null;
+    if (next !== app.row) list.insertBefore(app.row, next);
+  });
 }
 
 function renderCard(view, server, range, now) {
@@ -414,18 +460,33 @@ function renderCard(view, server, range, now) {
     view.metrics.hidden = !metrics.length;
     view.metricsKey = key;
   }
-  const apps = server.checks.filter(check => check.kind === 'application');
-  view.list.hidden = !apps.length;
-  view.empty.hidden = !!apps.length;
-  if (!apps.length) syncText(view.empty, server.checks.length ? 'No application checks configured.' : 'Waiting for checks from this server.');
-  removeMissing(view.apps, new Set(apps.map(check => check.id)), 'row');
-  apps.forEach((check, index) => {
-    let app = view.apps.get(check.id);
-    if (!app) view.apps.set(check.id, app = createApp(server.id, check.id));
-    renderApp(app, check, range, now);
-    const next = view.list.children[index] ?? null;
-    if (next !== app.row) view.list.insertBefore(app.row, next);
-  });
+  const { groups, standalone } = splitApplications(server.checks);
+  view.groups.hidden = groups.size === 0;
+  view.list.hidden = standalone.length === 0;
+  view.empty.hidden = groups.size + standalone.length > 0;
+  if (!view.empty.hidden) syncText(view.empty, server.checks.length ? 'No application checks configured.' : 'Waiting for checks from this server.');
+  const keep = new Set(standalone.map(check => check.id));
+  for (const { checks } of groups.values()) {
+    for (const check of checks) keep.add(check.id);
+  }
+  removeMissing(view.apps, keep, 'row');
+
+  let index = 0;
+  for (const [id, { name, checks }] of groups) {
+    let group = view.groupViews.get(id);
+    if (!group) view.groupViews.set(id, group = createGroup(server.id, id));
+    syncText(group.title, name);
+    syncText(group.count, `${checks.length} ${checks.length === 1 ? 'check' : 'checks'}`);
+    const health = checks.some(check => check.health === 'degraded') ? 'degraded'
+      : checks.every(check => check.health === 'ok') ? 'ok' : 'unknown';
+    group.status.dataset.state = health;
+    syncText(group.status.lastElementChild, health === 'ok' ? 'Up' : states[health].label);
+    renderAppRows(view.apps, group.list, checks, server.id, range, now);
+    const next = view.groups.children[index++] ?? null;
+    if (next !== group.row) view.groups.insertBefore(group.row, next);
+  }
+  renderAppRows(view.apps, view.list, standalone, server.id, range, now);
+  removeMissing(view.groupViews, groups, 'row');
 }
 
 function renderServers(servers, empty, now, range) {
@@ -488,7 +549,10 @@ function render(snapshot, connectionFailed = false) {
   if ($('announcement').textContent !== announcement) $('announcement').textContent = announcement;
 
   renderIssues(issues, health, 'There are no enrolled servers to check.');
-  const appCount = servers.reduce((total, server) => total + server.checks.filter(check => check.kind === 'application').length, 0);
+  const appCount = servers.reduce((total, server) => {
+    const { groups, standalone } = splitApplications(server.checks);
+    return total + groups.size + standalone.length;
+  }, 0);
   syncText($('fleet-count'), hasServers ? `${servers.length} monitored · ${appCount} ${appCount === 1 ? 'app' : 'apps'}` : '');
   const range = historyRange(snapshot.app_history);
   $('history-key').hidden = !range || !appCount;

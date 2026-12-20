@@ -69,8 +69,8 @@ class Probes(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def process(executable, config, env, log_path, checks=None):
-    args = [executable, config] if checks is None else [executable, config, checks]
+def process(executable, config, env, log_path, *extra_configs):
+    args = [executable, config, *extra_configs]
     with log_path.open("wb") as log:
         child = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -224,7 +224,14 @@ timeout_seconds = 2
 source = {{ kind = "application", url = "http://127.0.0.1:{probe_port}/protected", expected_status = 401 }}
 ''')
     (checks_dir / "notes.txt").write_text("Only TOML files should be loaded.\n")
-    return vault_cfg, collector_cfg, checks_dir, thermal
+    applications = root / "applications.toml"
+    applications.write_text('''
+[[applications]]
+id = "test-service"
+name = "Test service"
+checks = [{ id = "test-app", label = "API" }, "protected-route"]
+''')
+    return vault_cfg, collector_cfg, checks_dir, applications, thermal
 
 
 def main():
@@ -242,7 +249,7 @@ def main():
         root = Path(tmp)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
-        vault_cfg, collector_cfg, checks_dir, temp = fixture(root, port, server.server_port)
+        vault_cfg, collector_cfg, checks_dir, applications, temp = fixture(root, port, server.server_port)
 
         def snapshot():
             status, _, body = request(origin, "/api/v1/status", credential)
@@ -282,7 +289,9 @@ def main():
 
             collector = ExitStack()
             stack.callback(collector.close)
-            collector.enter_context(process(collector_path, collector_cfg, env, root / "collector.log", checks_dir))
+            collector.enter_context(process(
+                collector_path, collector_cfg, env, root / "collector.log", checks_dir, applications
+            ))
             clear = wait_for("all configured probes to report", lambda: state("ok"))
             checks = {check["id"]: check for check in clear["servers"][0]["checks"]}
             assert len(checks) == 10 and clear["issues"] == []
@@ -295,7 +304,10 @@ def main():
             assert checks["download"]["value"] > 0 and checks["upload"]["value"] > 0
             assert checks["test-app"]["http_status"] == 200
             assert app_history(clear).endswith("o") and "." in app_history(clear)
-            assert "history" not in checks["cpu"]
+            assert "history" not in checks["cpu"] and "application" not in checks["cpu"]
+            group = {"id": "test-service", "name": "Test service"}
+            assert checks["test-app"]["application"] == checks["protected-route"]["application"] == group
+            assert checks["test-app"]["label"] == "API" and checks["protected-route"]["label"] == "Protected route"
             before_restart = history("test-app")[0]["sampled_at_ms"]
             print("CPU, memory, temperature, fan, space, disk I/O, download, upload, app endpoint: OK", flush=True)
 
@@ -310,7 +322,10 @@ def main():
             degraded = wait_for("temperature and application warnings", two_issues)
             assert {issue["scope"] for issue in degraded["issues"]} == {"server", "application"}
             assert any("92°C" in issue["detail"] and "90°C" in issue["detail"] for issue in degraded["issues"])
-            assert any("429" in issue["detail"] and issue["check_id"] == "test-app" for issue in degraded["issues"])
+            assert any(
+                "429" in issue["detail"] and issue["check_id"] == "test-app"
+                and issue["title"] == "Test node · Test service · API" for issue in degraded["issues"]
+            )
             assert "w" in app_history(degraded)
             with Probes.lock:
                 Probes.status = 503

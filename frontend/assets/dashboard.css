@@ -27,7 +27,7 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); font-size: .9375rem; line-height: 1.5; }
-h1, h2, h3, p, dl, dd { margin: 0; }
+h1, h2, h3, h4, p, dl, dd { margin: 0; }
 h1, h2, h3 { line-height: 1.15; letter-spacing: -.028em; }
 ::selection { background: #ccdfce; color: #17352a; }
 a { color: inherit; text-underline-offset: .2em; }
@@ -116,7 +116,16 @@ a { color: inherit; text-underline-offset: .2em; }
 .metric dd { display: inline-flex; align-items: center; gap: 3px; color: var(--state-ink, var(--ink)); font-weight: 700; font-variant-numeric: tabular-nums; }
 .metric[data-state="ok"] dd { color: var(--ink); }
 .metric svg { width: 13px; height: 13px; flex: none; }
-.apps { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); margin: 8px 0 0; padding: 0; }
+.app-groups, .apps { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); margin: 8px 0 0; padding: 0; }
+.app-groups { align-items: start; gap: 10px 22px; }
+.app-group { min-width: 0; border-top: 1px solid var(--line); }
+.app-group-header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 8px; padding-block: 6px 4px; }
+.app-group-header h4 { font-size: .875rem; font-weight: 740; overflow-wrap: anywhere; }
+.app-group-count { color: var(--muted); font-size: .6875rem; }
+.app-group-status { display: inline-flex; align-items: center; gap: 4px; color: var(--state-ink); font-size: .6875rem; font-weight: 720; }
+.apps.app-group-checks { grid-template-columns: minmax(0, 1fr); margin-top: 0; }
+.app-group-checks .app { padding-left: 8px; }
+.app-group-checks .app-name { color: var(--muted); font-weight: 600; }
 .app { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 7.6rem; align-items: center; gap: 0 10px; min-height: 35px; padding-block: 4px; border-top: 1px solid var(--line); scroll-margin-top: 16px; font-size: .8125rem; }
 .app-name, .no-data { overflow-wrap: anywhere; }
 .app-name { font-weight: 650; }
@@ -141,7 +150,7 @@ a { color: inherit; text-underline-offset: .2em; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (min-width: 1120px) {
-  .apps { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 22px; }
+  .apps, .app-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 22px; }
 }
 @media (max-width: 680px) {
   .shell { width: calc(100% - 32px); padding-top: 18px; }
