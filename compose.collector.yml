@@ -1,0 +1,34 @@
+services:
+  health-collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: collector
+    restart: unless-stopped
+    # Linux only. Reaches apps listening on the host's loopback; opens no ports.
+    network_mode: host
+    environment:
+      MESH_COLLECTOR_TOKEN: ${MESH_COLLECTOR_TOKEN:?}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - type: bind
+        source: ${MESH_COLLECTOR_CONFIG:-./config/collector.container.toml}
+        target: /etc/mesh-health/collector.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - /proc/stat:/host/proc/stat:ro
+      - /proc/meminfo:/host/proc/meminfo:ro
+      - /proc/diskstats:/host/proc/diskstats:ro
+      - /sys:/host/sys:ro
+      - type: bind
+        source: ${MESH_COLLECTOR_DISK_PATH:-/var/lib/mesh-health/probe}
+        target: /host/filesystem
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

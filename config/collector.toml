@@ -1,0 +1,36 @@
+id = "local-node"
+vault_url = "http://127.0.0.1:8080"
+token_env = "MESH_COLLECTOR_TOKEN"
+report_every_seconds = 5
+report_timeout_seconds = 5
+
+[[checks]]
+id = "cpu"
+label = "CPU"
+every_seconds = 5
+source = { kind = "cpu" }
+limits = { warn_above = 85, critical_above = 98 }
+
+[[checks]]
+id = "memory"
+label = "Memory"
+every_seconds = 5
+source = { kind = "memory" }
+limits = { warn_above = 85, critical_above = 95 }
+
+[[checks]]
+id = "disk"
+label = "Disk used"
+every_seconds = 30
+source = { kind = "disk_space", path = "/" }
+limits = { warn_above = 85, critical_above = 95 }
+
+[[checks]]
+id = "vault"
+label = "Health Vault"
+every_seconds = 5
+timeout_seconds = 3
+source = { kind = "application", url = "http://127.0.0.1:8080/healthz", expected_status = 200 }
+limits = { warn_above = 500, critical_above = 1500 }
+
+# Copy and adapt any optional check in config/optional-checks.toml.

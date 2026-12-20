@@ -1,0 +1,5 @@
+# Apply only as an override to compose.vault.yml on a local Linux machine.
+services:
+  health-vault:
+    ports:
+      - "127.0.0.1:8080:8080"

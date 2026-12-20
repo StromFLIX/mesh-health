@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Read-only status of your Mesh Health fleet.">
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/dashboard.css">
+  <script type="module" src="/assets/dashboard.js"></script>
+  <title>Fleet status · Mesh Health</title>
+</head>
+<body data-mode="live">
+  <a class="skip" href="#main">Skip to fleet status</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="brand">
+        <svg class="mark" aria-hidden="true" viewBox="0 0 32 32">
+          <rect width="32" height="32" rx="8" fill="#234a3b"/>
+          <path d="m10 10 6 6 7-6m-7 6v7" fill="none" stroke="#daeadd" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="16" cy="16" r="2.65" fill="#f5faf1"/>
+          <circle cx="10" cy="10" r="2" fill="#cde4cc"/>
+          <circle cx="23" cy="10" r="2" fill="#cde4cc"/>
+          <circle cx="16" cy="23" r="2" fill="#cde4cc"/>
+        </svg>
+        <span>Mesh Health</span>
+      </div>
+      <span class="feed" id="feed" data-state="unknown"><span class="dot" aria-hidden="true"></span><span id="feed-text">Connecting</span></span>
+    </div>
+  </header>
+
+  <main class="shell" id="main" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <h1>Fleet status</h1>
+        <p>Health checks for your servers and the apps they run.</p>
+      </div>
+      <div class="refresh" id="refresh" hidden>
+        <span id="refresh-label">Last refreshed</span>
+        <time id="refresh-time"></time>
+      </div>
+    </div>
+
+    <section class="overview" aria-label="Fleet overview">
+      <div class="verdict" id="verdict" data-state="unknown">
+        <span class="state-symbol" id="state-symbol" aria-hidden="true"></span>
+        <div>
+          <h2 id="verdict-title">Checking status…</h2>
+          <p id="verdict-detail">Waiting for the first response from the vault.</p>
+        </div>
+        <p class="coverage" id="coverage" hidden></p>
+        <span class="sr-only" id="announcement" role="status"></span>
+      </div>
+      <section class="issues" aria-labelledby="issues-heading">
+        <div class="issues-heading">
+          <h2 id="issues-heading">Current issues</h2>
+          <span class="issue-count" id="issue-count" hidden></span>
+        </div>
+        <div id="issues-body"><p class="issue-empty">Waiting for the first update.</p></div>
+      </section>
+    </section>
+
+    <section class="fleet" aria-labelledby="fleet-heading">
+      <div class="section-heading">
+        <h2 id="fleet-heading">Servers</h2>
+        <p id="fleet-count"></p>
+      </div>
+      <div class="servers" id="servers"></div>
+    </section>
+  </main>
+  <footer class="shell footer">
+    <span>Mesh Health <span aria-hidden="true">/</span> Status dashboard</span>
+    <span id="footer-note">Refreshes every 5 seconds.</span>
+  </footer>
+  <noscript><p class="shell noscript">JavaScript is needed to read and refresh fleet status.</p></noscript>
+</body>
+</html>

@@ -1,0 +1,31 @@
+services:
+  health-vault:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: vault
+    restart: unless-stopped
+    environment:
+      MESH_READ_TOKEN: ${MESH_READ_TOKEN:?}
+      MESH_COLLECTOR_TOKEN: ${MESH_COLLECTOR_TOKEN:?}
+      RUST_LOG: ${RUST_LOG:-info}
+    expose:
+      - "8080"
+    volumes:
+      - type: bind
+        source: ${MESH_VAULT_CONFIG:-./config/vault.container.toml}
+        target: /etc/mesh-health/vault.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - mesh-health-data:/var/lib/mesh-health
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+
+volumes:
+  mesh-health-data:

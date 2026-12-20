@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Run the collector, vault and a controlled local HTTP endpoint end to end (Linux)."""
+import argparse
+import base64
+import json
+import os
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+TRANSFER_SIZE = 32 * 1024
+
+
+class Probes(BaseHTTPRequestHandler):
+    status = 200
+    counts = {"app": 0, "download": 0, "upload": 0}
+    lock = threading.Lock()
+
+    def do_GET(self):
+        if self.path == "/health":
+            with self.lock:
+                self.counts["app"] += 1
+                status = self.status
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/download":
+            if self.headers.get("Range") != f"bytes=0-{TRANSFER_SIZE - 1}":
+                self.send_error(400)
+                return
+            with self.lock:
+                self.counts["download"] += 1
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes 0-{TRANSFER_SIZE - 1}/{TRANSFER_SIZE}")
+            self.send_header("Content-Length", str(TRANSFER_SIZE))
+            self.end_headers()
+            self.wfile.write(b"x" * TRANSFER_SIZE)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.path != "/upload" or int(self.headers.get("Content-Length", 0)) != TRANSFER_SIZE:
+            self.send_error(400)
+            return
+        if len(self.rfile.read(TRANSFER_SIZE)) != TRANSFER_SIZE:
+            self.send_error(400)
+            return
+        with self.lock:
+            self.counts["upload"] += 1
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *_args):
+        pass
+
+
+@contextmanager
+def process(executable, config, env, log_path):
+    with log_path.open("wb") as log:
+        child = subprocess.Popen([executable, config], env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            yield child
+        except BaseException:
+            if child.poll() is not None:
+                print(f"{executable.name} exited {child.returncode}; log: {log_path.read_text(errors='replace')}")
+            raise
+        finally:
+            child.terminate()
+            try:
+                child.wait(4)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(4)
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def request(origin, route, credential=None, data=None):
+    headers = {"Authorization": credential} if credential else {}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    try:
+        with urlopen(Request(origin + route, headers=headers, data=data), timeout=2) as response:
+            return response.status, response.headers, response.read()
+    except HTTPError as error:
+        with error:
+            return error.code, error.headers, error.read()
+
+
+def wait_for(description, condition, seconds=12):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            result = condition()
+            if result:
+                return result
+        except (URLError, ConnectionError):
+            pass
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"timed out waiting for {description}")
+        time.sleep(0.12)
+
+
+def fixture(root, vault_port, probe_port):
+    procfs = root / "proc"
+    procfs.mkdir()
+    for name in ("stat", "meminfo"):
+        (procfs / name).symlink_to(f"/proc/{name}")
+    (procfs / "diskstats").write_text("259 0 testdisk 1 2 3 4 5 6 7 8 9 42 12\n")
+    thermal = root / "sys/class/thermal/thermal_zone0/temp"
+    thermal.parent.mkdir(parents=True)
+    thermal.write_text("61000\n")
+    fan = root / "sys/class/hwmon/hwmon0/fan1_input"
+    fan.parent.mkdir(parents=True)
+    fan.write_text("1920\n")
+    vault_cfg = root / "vault.toml"
+    vault_cfg.write_text(f'''
+listen = "127.0.0.1:{vault_port}"
+database = {json.dumps(str(root / "vault.sqlite3"))}
+dashboard_enabled = true
+dashboard_refresh_seconds = 2
+read_user = "observer"
+read_token_env = "MESH_TEST_READER"
+[[collectors]]
+id = "test-node"
+name = "Test node"
+token_env = "MESH_TEST_COLLECTOR"
+stale_after_seconds = 4
+''')
+    collector_cfg = root / "collector.toml"
+    collector_cfg.write_text(f'''
+id = "test-node"
+vault_url = "http://127.0.0.1:{vault_port}"
+token_env = "MESH_TEST_COLLECTOR"
+report_every_seconds = 1
+report_timeout_seconds = 2
+procfs = {json.dumps(str(procfs))}
+sysfs = {json.dumps(str(root / "sys"))}
+
+[[checks]]
+id = "cpu"
+label = "CPU"
+every_seconds = 1
+source = {{ kind = "cpu" }}
+
+[[checks]]
+id = "memory"
+label = "Memory"
+every_seconds = 2
+source = {{ kind = "memory" }}
+
+[[checks]]
+id = "temperature"
+label = "Temperature"
+every_seconds = 1
+source = {{ kind = "temperature" }}
+limits = {{ warn_above = 90, critical_above = 97 }}
+
+[[checks]]
+id = "fan"
+label = "Fan"
+every_seconds = 2
+source = {{ kind = "fan" }}
+
+[[checks]]
+id = "disk"
+label = "Disk used"
+every_seconds = 2
+source = {{ kind = "disk_space", path = {json.dumps(str(root))} }}
+
+[[checks]]
+id = "disk-io"
+label = "Disk busy"
+every_seconds = 1
+source = {{ kind = "disk_io", device = "testdisk" }}
+
+[[checks]]
+id = "download"
+label = "Download"
+every_seconds = 3
+source = {{ kind = "download", url = "http://127.0.0.1:{probe_port}/download", bytes = {TRANSFER_SIZE} }}
+
+[[checks]]
+id = "upload"
+label = "Upload"
+every_seconds = 3
+source = {{ kind = "upload", url = "http://127.0.0.1:{probe_port}/upload", bytes = {TRANSFER_SIZE} }}
+
+[[checks]]
+id = "test-app"
+label = "Test app"
+every_seconds = 1
+timeout_seconds = 2
+source = {{ kind = "application", url = "http://127.0.0.1:{probe_port}/health", expected_status = 200, degraded_statuses = [429] }}
+''')
+    return vault_cfg, collector_cfg, thermal
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary_dir", type=Path, help="A Cargo build directory, such as target/debug")
+    binaries = parser.parse_args().binary_dir.resolve()
+    vault_path = binaries / "health-vault"
+    collector_path = binaries / "health-collector"
+    env = {**os.environ, "MESH_TEST_READER": secrets.token_hex(32), "MESH_TEST_COLLECTOR": secrets.token_hex(32)}
+    credential = "Basic " + base64.b64encode(f"observer:{env['MESH_TEST_READER']}".encode()).decode()
+    writer = f"Bearer {env['MESH_TEST_COLLECTOR']}"
+    port = free_port()
+    origin = f"http://127.0.0.1:{port}"
+    with tempfile.TemporaryDirectory(prefix="mesh-health-smoke-") as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Probes) as server, ExitStack() as stack:
+        root = Path(tmp)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        stack.callback(server.shutdown)
+        vault_cfg, collector_cfg, temp = fixture(root, port, server.server_port)
+
+        def snapshot():
+            status, _, body = request(origin, "/api/v1/status", credential)
+            assert status == 200, f"status endpoint returned HTTP {status}"
+            return json.loads(body)
+
+        def history(check):
+            status, _, body = request(origin, f"/api/v1/history/test-node/{check}?limit=100", credential)
+            assert status == 200, f"history endpoint returned HTTP {status}"
+            return json.loads(body)
+
+        def state(expected):
+            record = snapshot()
+            return record if record["health"] == expected else None
+
+        with process(vault_path, vault_cfg, env, root / "vault.log"):
+            wait_for("vault readiness", lambda: request(origin, "/healthz")[0] == 200)
+            assert request(origin, "/")[0] == 401
+            assert request(origin, "/api/v1/status", writer)[0] == 401
+            assert request(origin, "/api/v1/collectors/test-node/report", credential, b"{}")[0] == 401
+            assert request(origin, "/api/v1/collectors/not-enrolled/report", writer, b"{}")[0] == 401
+            assert request(origin, "/api/v1/collectors/test-node/report", writer, b'{"checks":[]}')[0] == 422
+            status, headers, html = request(origin, "/", credential)
+            assert status == 200 and b"Fleet status" in html
+            assert "default-src 'none'" in headers["Content-Security-Policy"]
+            assert request(origin, "/assets/dashboard.js", credential)[0] == 200
+            waiting = snapshot()
+            assert waiting["health"] == "unknown" and waiting["servers"][0]["reporting"] == "waiting"
+            assert waiting["refresh_every_seconds"] == 2
+            print("vault readiness, private dashboard/API, scoped ingest, and waiting state: OK", flush=True)
+
+            collector = ExitStack()
+            stack.callback(collector.close)
+            collector.enter_context(process(collector_path, collector_cfg, env, root / "collector.log"))
+            clear = wait_for("all configured probes to report", lambda: state("ok"))
+            checks = {check["id"]: check for check in clear["servers"][0]["checks"]}
+            assert len(checks) == 9 and clear["issues"] == []
+            assert 0 <= checks["cpu"]["value"] <= 100
+            assert 0 <= checks["memory"]["value"] <= 100
+            assert checks["temperature"]["value"] == 61
+            assert checks["fan"]["value"] == 1920
+            assert 0 <= checks["disk"]["value"] <= 100 and checks["disk-io"]["value"] == 0
+            assert checks["download"]["value"] > 0 and checks["upload"]["value"] > 0
+            assert checks["test-app"]["http_status"] == 200
+            before_restart = history("test-app")[0]["sampled_at_ms"]
+            print("CPU, memory, temperature, fan, space, disk I/O, download, upload, app endpoint: OK", flush=True)
+
+            temp.write_text("92000\n")
+            with Probes.lock:
+                Probes.status = 429
+
+            def two_issues():
+                current = state("degraded")
+                return current if current and len(current["issues"]) == 2 else None
+
+            degraded = wait_for("temperature and application warnings", two_issues)
+            assert {issue["scope"] for issue in degraded["issues"]} == {"server", "application"}
+            assert any("92°C" in issue["detail"] and "90°C" in issue["detail"] for issue in degraded["issues"])
+            assert any("429" in issue["detail"] for issue in degraded["issues"])
+            with Probes.lock:
+                Probes.status = 503
+            stopped = wait_for("application HTTP 503 to roll up as critical", lambda: state("down"))
+            assert stopped["issues"][0]["scope"] == "application" and "503" in stopped["issues"][0]["detail"]
+            with Probes.lock:
+                Probes.status = 200
+            temp.write_text("61000\n")
+            wait_for("recovery to All good", lambda: state("ok"))
+            print("server warning, application degradation, application outage, and recovery: OK", flush=True)
+
+        # The collector stays running through the vault outage. Read samples taken in that gap after restart.
+        offline_since = time.time_ns() // 1_000_000
+        time.sleep(3.5)
+        back_at = time.time_ns() // 1_000_000
+        vault_cfg.write_text(vault_cfg.read_text().replace("dashboard_enabled = true", "dashboard_enabled = false"))
+        with process(vault_path, vault_cfg, env, root / "vault-headless.log"):
+            wait_for("headless vault readiness", lambda: request(origin, "/healthz")[0] == 200)
+            assert request(origin, "/", credential)[0] == 404
+            assert request(origin, "/assets/dashboard.js", credential)[0] == 404
+            wait_for("collector reporting after restart", lambda: state("ok"))
+            saved = wait_for("queued measurements made while the vault was down", lambda: [
+                sample for sample in history("test-app") if offline_since + 350 < sample["sampled_at_ms"] < back_at - 350
+            ])
+            assert 1 <= len(saved) <= 5
+            assert any(sample["sampled_at_ms"] == before_restart for sample in history("test-app"))
+            assert request(origin, "/api/v1/history/test-node/test-app?limit=1001", credential)[0] == 400
+            with Probes.lock:
+                assert Probes.counts["app"] > Probes.counts["download"] >= 2
+                assert Probes.counts["app"] > Probes.counts["upload"] >= 2
+            collector.close()
+
+            def stale():
+                current = state("unknown")
+                return current if current and current["servers"][0]["reporting"] == "stale" else None
+
+            expired = wait_for("silent collector to become unconfirmed", stale)
+            assert all(check["value"] is None for check in expired["servers"][0]["checks"])
+            assert expired["issues"][0]["scope"] == "reporting"
+            print("headless vault, independent sampling, persisted/replayed history, and stale collector: OK", flush=True)
+
+
+if __name__ == "__main__":
+    main()

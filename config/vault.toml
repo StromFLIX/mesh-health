@@ -1,0 +1,14 @@
+listen = "127.0.0.1:8080"
+database = "data/vault.sqlite3"
+dashboard_enabled = true
+dashboard_refresh_seconds = 5
+retention_days = 7
+read_user = "observer"
+read_token_env = "MESH_READ_TOKEN"
+
+[[collectors]]
+id = "local-node"
+name = "Local node"
+location = "Local lab"
+token_env = "MESH_COLLECTOR_TOKEN"
+stale_after_seconds = 25
