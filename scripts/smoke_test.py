@@ -294,13 +294,19 @@ def main():
             assert "w" in app_history(degraded)
             with Probes.lock:
                 Probes.status = 503
-            stopped = wait_for("application HTTP 503 to roll up as critical", lambda: state("down"))
-            assert stopped["issues"][0]["scope"] == "application" and "503" in stopped["issues"][0]["detail"]
+            def failed_app():
+                current = snapshot()
+                if any(issue["scope"] == "application" and "503" in issue["detail"] for issue in current["issues"]):
+                    return current
+
+            stopped = wait_for("application HTTP 503 to report as degraded", failed_app)
+            assert stopped["health"] == "degraded"
+            assert all(issue["health"] == "degraded" for issue in stopped["issues"])
             with Probes.lock:
                 Probes.status = 200
             temp.write_text("61000\n")
             recovered = wait_for("recovery to All good", lambda: state("ok"))
-            assert "x" in app_history(recovered)
+            assert "w" in app_history(recovered)
             print("server warning, app degradation, outage, recovery, and retained incident bar: OK", flush=True)
 
         # The collector stays running through the vault outage. Read samples taken in that gap after restart.
@@ -318,7 +324,7 @@ def main():
             after_restart = wait_for("collector reporting after restart", lambda: state("ok"))
             assert after_restart["app_history"]["window"] == "52w"
             assert after_restart["app_history"]["bucket_ms"] == 7 * 24 * 3_600_000
-            assert "x" in app_history(after_restart)
+            assert "w" in app_history(after_restart)
             saved = wait_for("queued measurements made while the vault was down", lambda: [
                 sample for sample in history("test-app") if offline_since + 350 < sample["sampled_at_ms"] < back_at - 350
             ])

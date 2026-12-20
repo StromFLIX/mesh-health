@@ -37,15 +37,15 @@ def app_history(apps, window):
         series = ["o"] * count
         # Sample past incidents are kept even when the application has recovered.
         incidents = {
-            "gitea": [(-34, "wwx"), (-10, "x")],
-            "registry": [(-24, "xxw")],
+            "gitea": [(-34, "www"), (-10, "w")],
+            "registry": [(-24, "www")],
             "grafana": [(-19, "ww")],
-            "paperless": [(-35, "xxxxw")],
+            "paperless": [(-35, "wwwww")],
             "syncthing": [(-23, "...?..")],
             "backup": [(-49, "...............")],
-            "adguard": [(-30, "wx")],
-            "home-assistant": [(-44, "www"), (-12, "xxw")],
-            "mqtt": [(-22, "xx")],
+            "adguard": [(-30, "ww")],
+            "home-assistant": [(-44, "www"), (-12, "www")],
+            "mqtt": [(-22, "ww")],
             "uptime": [(-50, ".........................")],
         }
         for offset, marks in incidents.get(app["id"], []):
@@ -69,7 +69,7 @@ def sample_snapshot(incidents, window):
         server("forge-01", "Workshop · Compute", [
             metric("cpu", "CPU", 42), metric("memory", "Memory", 58),
             metric("temperature", "Temperature", 92 if incidents else 62,
-                   "Measured 92°C; warning above 90°C." if incidents else None),
+                   "Measured 92°C; above the 90°C limit." if incidents else None),
             metric("disk_space", "Disk used", 61), metric("disk_io", "Disk busy", 14),
             metric("fan", "Fan speed", 1920),
             app("gitea", "Gitea", 38), app("build-runner", "Build runner", 61),
@@ -83,7 +83,7 @@ def sample_snapshot(incidents, window):
             metric("disk_space", "Disk used", 73), metric("disk_io", "Disk busy", 26),
             metric("fan", "Fan speed", 1080),
             app("immich", "Immich", 842 if incidents else 94,
-                "Responded in 842 ms; warning above 500 ms." if incidents else None),
+                "Measured 842 ms; above the 500 ms limit." if incidents else None),
             app("paperless", "Paperless", 77), app("syncthing", "Syncthing", 53),
             app("files", "File browser", 22), app("backup", "Backup service", 31),
             app("jellyfin", "Jellyfin", 69), app("minio", "Object storage", 20),
@@ -121,9 +121,9 @@ def inline_html(incidents, window):
     js = (assets / "dashboard.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
     snapshot = json.dumps(sample_snapshot(incidents, window), ensure_ascii=False).replace("<", "\\u003c")
     return (html.replace('data-mode="live"', 'data-mode="demo"')
-            .replace('href="/assets/icon.svg"', f'href="data:image/svg+xml;base64,{favicon}"')
-            .replace('<link rel="stylesheet" href="/assets/dashboard.css">', f'<style>\n{css}</style>')
-            .replace('<script type="module" src="/assets/dashboard.js"></script>',
+            .replace('href="./assets/icon.svg"', f'href="data:image/svg+xml;base64,{favicon}"')
+            .replace('<link rel="stylesheet" href="./assets/dashboard.css">', f'<style>\n{css}</style>')
+            .replace('<script type="module" src="./assets/dashboard.js"></script>',
                      f'<script type="application/json" id="preview-snapshot">{snapshot}</script>\n'
                      f'  <script type="module">\n{js}</script>'))
 

@@ -1,0 +1,77 @@
+# Coolify single-host deployment. Provide both TOML files via Coolify
+# Persistent Storage. Coolify generates the two SERVICE_PASSWORD_64_* values.
+# Empty defaults allow a build without runtime credentials; the binaries still
+# require non-empty, distinct secrets and fail closed at startup.
+services:
+  health-vault:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: vault
+    restart: unless-stopped
+    environment:
+      MESH_READ_TOKEN: ${SERVICE_PASSWORD_64_MESHREADER:-}
+      MESH_COLLECTOR_TOKEN: ${SERVICE_PASSWORD_64_MESHCOLLECTOR:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    expose:
+      - "8080"
+    # Private ingress for the collector on this host; Coolify terminates browser TLS.
+    ports:
+      - "127.0.0.1:18674:8080"
+    volumes:
+      - ./etc/mesh-health/vault.toml:/etc/mesh-health/vault.toml:ro
+      - mesh-health-data:/var/lib/mesh-health
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+
+  health-collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: collector
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      health-vault:
+        condition: service_healthy
+    environment:
+      MESH_COLLECTOR_TOKEN: ${SERVICE_PASSWORD_64_MESHCOLLECTOR:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ./etc/mesh-health/collector.toml:/etc/mesh-health/collector.toml:ro
+      # Read only, and do not let a deploy create or manage kernel paths.
+      - type: bind
+        source: /proc/stat
+        target: /host/proc/stat
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /proc/meminfo
+        target: /host/proc/meminfo
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /proc/diskstats
+        target: /host/proc/diskstats
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /sys
+        target: /host/sys
+        read_only: true
+        bind: { create_host_path: false }
+      # Coolify provisions an empty directory on its storage filesystem.
+      - ./probe:/host/filesystem:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  mesh-health-data:

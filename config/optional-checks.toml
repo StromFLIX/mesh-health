@@ -7,7 +7,7 @@ every_seconds = 10
 # Auto-detects the highest temperature. To pin one sensor, add
 # sensor = "class/hwmon/hwmon0/temp1_input" inside the source table.
 source = { kind = "temperature" }
-limits = { warn_above = 90, critical_above = 97 }
+limits = { warn_above = 90 }
 
 [[checks]]
 id = "fan"
@@ -22,7 +22,7 @@ label = "Disk busy"
 every_seconds = 5
 # Use a device name from /proc/diskstats, e.g. sda or mmcblk0.
 source = { kind = "disk_io", device = "nvme0n1" }
-limits = { warn_above = 85, critical_above = 98 }
+limits = { warn_above = 85 }
 
 [[checks]]
 id = "download"
@@ -30,7 +30,7 @@ label = "Download"
 every_seconds = 1800
 timeout_seconds = 25
 source = { kind = "download", url = "https://speed.example.com/payload.bin", bytes = 8388608 }
-limits = { warn_below = 30, critical_below = 10 }
+limits = { warn_below = 30 }
 
 [[checks]]
 id = "upload"
@@ -38,14 +38,14 @@ label = "Upload"
 every_seconds = 1800
 timeout_seconds = 25
 source = { kind = "upload", url = "https://speed.example.com/receive", bytes = 8388608 }
-limits = { warn_below = 10, critical_below = 3 }
+limits = { warn_below = 10 }
 
 [[checks]]
 id = "example-app"
 label = "Example app"
 every_seconds = 5
 timeout_seconds = 2
-# Here HTTP 429 maps to Degraded; other unexpected status codes map to Down.
+# Unexpected HTTP statuses, including 429, are Degraded.
 # If needed, add bearer_token_env = "MESH_APP_TOKEN" inside the source table.
-source = { kind = "application", url = "http://127.0.0.1:8000/healthz", expected_status = 200, degraded_statuses = [429] }
-limits = { warn_above = 500, critical_above = 1500 }
+source = { kind = "application", url = "http://127.0.0.1:8000/healthz", expected_status = 200 }
+limits = { warn_above = 500 }

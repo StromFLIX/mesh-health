@@ -1,7 +1,6 @@
 const states = {
   ok: { title: 'All good', text: 'All checks are within their configured limits.', label: 'Operational', icon: 'check' },
-  degraded: { title: 'Needs attention', text: 'One or more checks are degraded.', label: 'Degraded', icon: 'warning' },
-  down: { title: 'Critical issues', text: 'A check failed or crossed a critical limit.', label: 'Critical', icon: 'critical' },
+  degraded: { title: 'Degraded', text: 'One or more checks need attention.', label: 'Degraded', icon: 'warning' },
   unknown: { title: 'Status unconfirmed', text: 'Some readings are missing or stale.', label: 'Unconfirmed', icon: 'unknown' },
 };
 
@@ -13,14 +12,12 @@ const scopeLabels = { server: 'Server issue', application: 'Application issue', 
 const icons = {
   check: 'M20 11v1a8 8 0 1 1-4.7-7.3M20 5l-8.7 8.7-3-3',
   warning: 'M10.3 4.7 3.1 17.4a1.6 1.6 0 0 0 1.4 2.4h15a1.6 1.6 0 0 0 1.4-2.4L13.7 4.7a2 2 0 0 0-3.4 0ZM12 9v4m0 3h.01',
-  critical: 'M9 3h6l6 6v6l-6 6H9l-6-6V9l6-6Zm.5 6.5 5 5m0-5-5 5',
   unknown: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Zm-2.4-11.3a2.45 2.45 0 1 1 3.8 2c-.9.55-1.4 1.1-1.4 1.9m0 3.25h.01',
   arrow: 'M4.5 12h14m-5-5 5 5-5 5',
 };
 const buckets = {
   o: { label: 'Up', state: 'ok', marks: [[1, 16]] },
-  w: { label: 'Degraded', state: 'degraded', marks: [[5, 12]] },
-  x: { label: 'Down', state: 'down', marks: [[1, 6], [11, 6]] },
+  w: { label: 'Degraded', state: 'degraded', marks: [[1, 6], [11, 6]] },
   '?': { label: 'Unconfirmed', state: 'unknown', marks: [[12, 5]] },
   '.': { label: 'No samples', state: 'unknown', marks: [[12, 5]] },
 };
@@ -152,7 +149,7 @@ function metric(check) {
   cell.dataset.state = state;
   const reading = element('dd', null, formatValue(check));
   if (state !== 'ok') {
-    const label = state === 'degraded' ? 'Warning' : state === 'unknown' ? 'Unavailable' : 'Critical';
+    const label = state === 'degraded' ? 'Degraded' : 'Unavailable';
     reading.append(icon(states[state].icon), element('span', 'sr-only', label));
   }
   cell.append(element('dt', null, check.label), reading);
@@ -172,11 +169,10 @@ function createApp(server, check) {
 
 function renderApp(view, check, range, now) {
   const state = stateOf(check.health);
-  const httpFailure = Number.isInteger(check.http_status) && (check.http_status < 200 || check.http_status >= 300);
-  const measurement = httpFailure && (state === 'down' || state === 'degraded')
-    ? `HTTP ${check.http_status}` : Number.isFinite(check.value) ? formatValue(check) : '';
-  const label = state === 'ok' ? 'Up'
-    : state === 'down' && (httpFailure || check.http_status == null) ? 'Down' : states[state].label;
+  const showCode = state === 'degraded' && Number.isInteger(check.http_status)
+    && (check.http_status < 200 || check.http_status >= 300);
+  const measurement = showCode ? `HTTP ${check.http_status}` : Number.isFinite(check.value) ? formatValue(check) : '';
+  const label = state === 'ok' ? 'Up' : states[state].label;
   const key = JSON.stringify([check.label, state, measurement, label]);
   if (key !== view.key) {
     view.key = key;
@@ -200,7 +196,7 @@ function historyRange(raw) {
 
 function loadTimeline(node, check, range, now) {
   const history = check.history;
-  if (!range || typeof history !== 'string' || history.length !== range.count || /[^owx?.]/.test(history)) {
+  if (!range || typeof history !== 'string' || history.length !== range.count || /[^ow?.]/.test(history)) {
     if (selection?.node === node) dismissHistory();
     if (charts.has(node) || !node.firstChild) {
       charts.delete(node);
@@ -240,7 +236,7 @@ function loadTimeline(node, check, range, now) {
   }
 
   if (chart.history !== history) {
-    const shapes = { o: [], w: [], x: [], '.': [] };
+    const shapes = { o: [], w: [], '.': [] };
     [...history].forEach((code, i) => {
       for (const [y, height] of buckets[code].marks) {
         shapes[code === '?' ? '.' : code].push(`M${i * 10 + 1} ${y}h8v${height}h-8z`);
@@ -504,7 +500,7 @@ function render(snapshot, connectionFailed = false) {
 
 async function poll() {
   try {
-    const response = await fetch('/api/v1/status', {
+    const response = await fetch(new URL('../api/v1/status', import.meta.url), {
       cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(4500),
     });
     if (!response.ok) throw new Error('Status request failed');

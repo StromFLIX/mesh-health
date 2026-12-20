@@ -14,16 +14,13 @@
   --line: #d9ded5;
   --green-ink: #225c44;
   --green-fill: #e8f1e6;
-  --sand-ink: #794614;
-  --sand-fill: #f8eddc;
   --red-ink: #872f30;
   --red-fill: #f9e8e6;
   --quiet-ink: #4f6058;
   --quiet-fill: #eef0eb;
   --focus: #27694f;
   --history-up: #60886f;
-  --history-warning: #ac6e31;
-  --history-down: #a94148;
+  --history-degraded: #a94148;
   --history-missing: #828d83;
   font-family: "Public Sans", system-ui, sans-serif;
   font-size: 100%;
@@ -40,8 +37,7 @@ a { color: inherit; text-underline-offset: .2em; }
 .shell { width: min(100% - 64px, 1248px); margin-inline: auto; padding-block: 30px 32px; }
 .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 [data-state="ok"] { --state-ink: var(--green-ink); --state-fill: var(--green-fill); }
-[data-state="degraded"] { --state-ink: var(--sand-ink); --state-fill: var(--sand-fill); }
-[data-state="down"] { --state-ink: var(--red-ink); --state-fill: var(--red-fill); }
+[data-state="degraded"] { --state-ink: var(--red-ink); --state-fill: var(--red-fill); }
 [data-state="unknown"] { --state-ink: var(--quiet-ink); --state-fill: var(--quiet-fill); }
 
 .page-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }
@@ -100,11 +96,9 @@ a { color: inherit; text-underline-offset: .2em; }
 .history-key li { display: inline-flex; align-items: center; gap: 4px; }
 .history-key li::before { content: ''; width: 8px; height: 12px; border-radius: 1px; background: var(--bucket-color); }
 [data-bucket="o"] { --bucket-color: var(--history-up); }
-[data-bucket="w"] { --bucket-color: var(--history-warning); }
-[data-bucket="x"] { --bucket-color: var(--history-down); }
+[data-bucket="w"] { --bucket-color: var(--history-degraded); }
 [data-bucket="."] { --bucket-color: var(--history-missing); }
-.history-key [data-bucket="w"]::before { height: 8px; }
-.history-key [data-bucket="x"]::before { background: linear-gradient(var(--bucket-color) 38%, transparent 38% 62%, var(--bucket-color) 62%); }
+.history-key [data-bucket="w"]::before { background: linear-gradient(var(--bucket-color) 38%, transparent 38% 62%, var(--bucket-color) 62%); }
 .history-key [data-bucket="."]::before { height: 4px; }
 
 .servers { display: grid; gap: 12px; }

@@ -257,7 +257,7 @@ mod tests {
         let reports = HashMap::from([
             (
                 "stale".into(),
-                report(10_000, 9_000, Health::Down, CheckKind::Application),
+                report(10_000, 9_000, Health::Degraded, CheckKind::Application),
             ),
             (
                 "live".into(),
@@ -298,22 +298,22 @@ mod tests {
     }
 
     #[test]
-    fn classifies_and_orders_active_issues() {
+    fn classifies_active_issues_as_degraded() {
         let snapshot = current(
             &[server("heat"), server("api")],
             HashMap::from([
                 (
                     "heat".into(),
-                    report(20_000, 19_000, Health::Degraded, CheckKind::Temperature),
+                    report(20_000, 19_000, Health::Unknown, CheckKind::Temperature),
                 ),
                 (
                     "api".into(),
-                    report(20_000, 19_000, Health::Down, CheckKind::Application),
+                    report(20_000, 19_000, Health::Degraded, CheckKind::Application),
                 ),
             ]),
             20_000,
         );
-        assert_eq!(snapshot.health, Health::Down);
+        assert_eq!(snapshot.health, Health::Degraded);
         assert_eq!(snapshot.issues[0].scope, Scope::Application);
         assert_eq!(snapshot.issues[0].check_id.as_deref(), Some("check"));
         assert_eq!(snapshot.issues[1].scope, Scope::Server);

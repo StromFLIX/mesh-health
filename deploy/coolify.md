@@ -2,7 +2,18 @@
 
 Deploy **one vault** and **one collector per Linux host**, including the vault host. Enable the frontend in the vault's TOML if you want it. Use a real HTTPS domain that the collectors can reach, preferably over a private network or VPN. The application does not provision DNS, credentials, or app health endpoints for you.
 
-## 1. Prepare files and credentials
+## Single-host install
+
+Use `/compose.coolify.yml` for a Git-based Docker Compose application on the host that runs both roles. The frontend is served by the vault, not a third container.
+
+- In **Persistent Storage**, add two file mounts at `/etc/mesh-health/vault.toml` and `/etc/mesh-health/collector.toml` using the container templates. Set the same collector ID in both files, enable the dashboard on the vault, and use `http://127.0.0.1:18674` for the collector's vault URL and local vault check. Coolify provisions the relative file and disk probe bind paths under the application's storage directory.
+- The stack publishes the vault on **host loopback only** for the local collector. For browser access, route the `health-vault` service through Coolify's HTTPS proxy on container port 8080. On an existing HTTPS hostname, a path such as `/mesh-health/` works with **Strip Prefix** enabled; use the trailing slash in dashboard links.
+- Coolify generates distinct `SERVICE_PASSWORD_64_MESHREADER` and `SERVICE_PASSWORD_64_MESHCOLLECTOR` values. Keep them out of source control and use the reader value, not the collector token, with the vault's `read_user` (default `observer`).
+- Verify `/healthz` under the routed path, confirm that the dashboard requires authentication, and check that the collector is reporting. SQLite and history live in the named volume.
+
+For additional hosts, use the separate vault and collector templates below, or add a separate collector app and enroll it in the vault.
+
+## 1. Prepare files and credentials for separate applications
 
 1. On the vault host, copy `config/vault.container.toml` to a persistent host path such as `/opt/mesh-health/vault.toml`. Keep the listen address at `0.0.0.0:8080` and the database under `/var/lib/mesh-health`. Enroll each real collector with its ID, name, location if useful, and a distinct `token_env`. Choose a separate `MESH_READ_TOKEN` for the dashboard and read API.
 2. On each collector host, copy `config/collector.container.toml` to a persistent path such as `/opt/mesh-health/collector.toml`. Set `id` to the vault entry's ID, set `vault_url` to the vault's public-facing HTTPS origin **without a path or internal port**, and configure actual app health URLs, sampling intervals, and device/sensor paths. The collector file can always use the variable name `MESH_COLLECTOR_TOKEN`; its value is unique to that host and matches the corresponding variable on the vault.

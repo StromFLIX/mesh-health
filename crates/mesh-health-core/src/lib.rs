@@ -70,8 +70,9 @@ pub fn valid_text(text: &str, max_bytes: usize) -> bool {
 pub enum Health {
     Ok,
     Unknown,
+    // Old collectors and SQLite samples may still send "down".
+    #[serde(alias = "down")]
     Degraded,
-    Down,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,44 +122,42 @@ impl Limits {
             levels.into_iter().flatten().all(f64::is_finite),
             "limits must be finite"
         );
-        if let (Some(warn), Some(critical)) = (self.warn_above, self.critical_above) {
-            ensure!(
-                warn < critical,
-                "warn_above must be lower than critical_above"
-            );
-        }
-        if let (Some(warn), Some(critical)) = (self.warn_below, self.critical_below) {
-            ensure!(
-                critical < warn,
-                "critical_below must be lower than warn_below"
-            );
-        }
-        let min = self.warn_below.or(self.critical_below);
-        let max = self.warn_above.or(self.critical_above);
+        let (min, max) = self.effective();
         if let (Some(min), Some(max)) = (min, max) {
             ensure!(min < max, "lower limits must be below upper limits");
         }
         Ok(())
     }
 
+    fn effective(self) -> (Option<f64>, Option<f64>) {
+        // Keep older TOMLs readable; the first crossed threshold is the only alert.
+        let lower = self
+            .warn_below
+            .into_iter()
+            .chain(self.critical_below)
+            .reduce(f64::max);
+        let upper = self
+            .warn_above
+            .into_iter()
+            .chain(self.critical_above)
+            .reduce(f64::min);
+        (lower, upper)
+    }
+
     pub fn evaluate(self, value: f64, kind: CheckKind) -> Sample {
         let unit = kind.unit();
-        for (limit, above, health, level) in [
-            (self.critical_above, true, Health::Down, "critical"),
-            (self.critical_below, false, Health::Down, "critical"),
-            (self.warn_above, true, Health::Degraded, "warning"),
-            (self.warn_below, false, Health::Degraded, "warning"),
-        ] {
+        let (lower, upper) = self.effective();
+        for (limit, above) in [(upper, true), (lower, false)] {
             if let Some(limit) = limit
                 && if above { value > limit } else { value < limit }
             {
                 let direction = if above { "above" } else { "below" };
                 return Sample {
-                    health,
+                    health: Health::Degraded,
                     value: Some(value),
                     http_status: None,
                     detail: Some(format!(
-                        "Measured {}{unit}; {level} {direction} {}{unit}.",
+                        "Measured {}{unit}; {direction} the {}{unit} limit.",
                         display_number(value),
                         display_number(limit)
                     )),
@@ -318,7 +317,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upper_limits_are_strict_and_critical_wins() {
+    fn both_legacy_severities_use_the_first_crossed_limit() {
         let limits = Limits {
             warn_above: Some(90.0),
             critical_above: Some(97.0),
@@ -332,12 +331,14 @@ mod tests {
         assert_eq!(warning.health, Health::Degraded);
         assert_eq!(
             warning.detail.as_deref(),
-            Some("Measured 92°C; warning above 90°C.")
+            Some("Measured 92°C; above the 90°C limit.")
         );
         assert_eq!(
             limits.evaluate(98.0, CheckKind::Temperature).health,
-            Health::Down
+            Health::Degraded
         );
+        let legacy = serde::de::value::StrDeserializer::<serde::de::value::Error>::new("down");
+        assert_eq!(Health::deserialize(legacy).unwrap(), Health::Degraded);
     }
 
     #[test]
@@ -354,7 +355,7 @@ mod tests {
         );
         assert_eq!(
             limits.evaluate(2.0, CheckKind::Download).health,
-            Health::Down
+            Health::Degraded
         );
         assert!(
             Limits {

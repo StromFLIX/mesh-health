@@ -277,11 +277,11 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                             sample
                         } else {
                             let expectation = expected_status.map_or_else(|| "a 2xx response".into(), |code| format!("HTTP {code}"));
-                            Sample { health: Health::Down, value: Some(value), http_status: Some(status.as_u16()),
+                            Sample { health: Health::Degraded, value: Some(value), http_status: Some(status.as_u16()),
                                 detail: Some(format!("Health endpoint returned HTTP {status_code}; expected {expectation}.", status_code = status.as_u16())) }
                         }
                     }
-                    Err(error) => failed_application(network_error(&error)),
+                    Err(error) => failed_probe(network_error(&error)),
                 }
             }
             Probe::Download { url, bytes } => {
@@ -293,14 +293,14 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                 let mut response = match response {
                     Ok(response) if response.status().is_success() => response,
                     Ok(response) => return throughput_http_error(response.status()),
-                    Err(error) => return Sample::unavailable(network_error(&error)),
+                    Err(error) => return failed_probe(network_error(&error)),
                 };
                 let mut transferred = 0;
                 while transferred < *bytes {
                     match response.chunk().await {
                         Ok(Some(chunk)) => transferred += (chunk.len() as u64).min(bytes - transferred),
-                        Ok(None) => return Sample::unavailable("Download ended before the configured byte count."),
-                        Err(error) => return Sample::unavailable(network_error(&error)),
+                        Ok(None) => return failed_probe("Download ended before the configured byte count."),
+                        Err(error) => return failed_probe(network_error(&error)),
                     }
                 }
                 limits.evaluate(mbps(*bytes, started.elapsed()), kind)
@@ -314,21 +314,21 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                 match response {
                     Ok(response) if response.status().is_success() => limits.evaluate(mbps(length, started.elapsed()), kind),
                     Ok(response) => throughput_http_error(response.status()),
-                    Err(error) => Sample::unavailable(network_error(&error)),
+                    Err(error) => failed_probe(network_error(&error)),
                 }
             }
             Probe::Local(_) => unreachable!("not a network probe"),
         }
     }).await {
         Ok(sample) => sample,
-        Err(_) if kind == CheckKind::Application => failed_application("Health endpoint timed out."),
-        Err(_) => Sample::unavailable("Throughput probe timed out."),
+        Err(_) if kind == CheckKind::Application => failed_probe("Health endpoint timed out."),
+        Err(_) => failed_probe("Throughput probe timed out."),
     }
 }
 
-fn failed_application(reason: &str) -> Sample {
+fn failed_probe(reason: &str) -> Sample {
     Sample {
-        health: Health::Down,
+        health: Health::Degraded,
         value: None,
         http_status: None,
         detail: Some(reason.into()),
@@ -336,10 +336,12 @@ fn failed_application(reason: &str) -> Sample {
 }
 
 fn throughput_http_error(status: StatusCode) -> Sample {
-    Sample::unavailable(format!(
+    let mut sample = failed_probe(&format!(
         "Throughput endpoint returned HTTP {}.",
         status.as_u16()
-    ))
+    ));
+    sample.http_status = Some(status.as_u16());
+    sample
 }
 
 fn network_error(error: &reqwest::Error) -> &'static str {
@@ -368,6 +370,7 @@ async fn report_loop(
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut was_failing = false;
+    let mut has_reported = false;
     let mut last_failure = None::<String>;
     loop {
         interval.tick().await;
@@ -386,7 +389,10 @@ async fn report_loop(
                     buffer.acknowledge(&report);
                     std::mem::take(&mut buffer.dropped)
                 };
-                if was_failing {
+                if !has_reported {
+                    has_reported = true;
+                    tracing::info!("vault accepted first report");
+                } else if was_failing {
                     tracing::info!("vault reports resumed");
                 }
                 if dropped > 0 {
