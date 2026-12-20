@@ -15,6 +15,13 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     expose:
       - "8080"
+    # For a shared Caddy site, match its HTTP/HTTPS site addresses in Coolify.
+    # Keep the TLS redirect scoped to Mesh Health, not the rest of that site.
+    labels:
+      caddy_0.@mesh_health_http.path: "/mesh-health /mesh-health/*"
+      caddy_0.@mesh_health_http.protocol: http
+      caddy_0.redir_71: "@mesh_health_http https://{host}{uri} 308"
+      caddy_0.redir_72: "/mesh-health /mesh-health/ 308"
     # Private ingress for the collector on this host; Coolify terminates browser TLS.
     ports:
       - "127.0.0.1:18674:8080"
