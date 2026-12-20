@@ -3,6 +3,7 @@ listen = "0.0.0.0:8080"
 database = "/var/lib/mesh-health/vault.sqlite3"
 dashboard_enabled = true
 dashboard_refresh_seconds = 5
+dashboard_history_window = "24h" # Examples: "7d", "30d", "52w".
 retention_days = 7
 read_user = "observer"
 read_token_env = "MESH_READ_TOKEN"

@@ -1,5 +1,6 @@
+use crate::timeline;
 use anyhow::{Context, Result};
-use mesh_health_core::{CheckKind, Observation, Report, Sample};
+use mesh_health_core::{CheckKind, Observation, Report, Sample, unix_ms};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +24,8 @@ pub struct LatestCheck {
     pub kind: CheckKind,
     pub stale_after_seconds: u64,
     pub latest: Option<StoredSample>,
+    #[serde(skip)]
+    pub history: Option<String>,
 }
 
 #[derive(Debug)]
@@ -43,7 +46,7 @@ impl Db {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("create database directory {}", dir.display()))?;
         }
-        let conn = Connection::open(path)
+        let mut conn = Connection::open(path)
             .with_context(|| format!("open SQLite database {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(
@@ -65,6 +68,7 @@ impl Db {
              CREATE INDEX IF NOT EXISTS samples_by_check ON samples (collector_id, check_id, sampled_at_ms DESC);
              CREATE INDEX IF NOT EXISTS samples_by_time ON samples (sampled_at_ms);"
         )?;
+        timeline::migrate(&mut conn, unix_ms())?;
         Ok(Self {
             connection: Arc::new(Mutex::new(conn)),
             requests: Arc::new(Semaphore::new(24)),
@@ -110,6 +114,13 @@ impl Db {
         self.call(move |conn| {
             let transaction = conn.transaction()?;
             let cutoff = received_at_ms.saturating_sub(retention_ms);
+            let app_ids = report
+                .checks
+                .iter()
+                .filter(|check| check.kind == CheckKind::Application)
+                .map(|check| check.id.as_str())
+                .collect::<std::collections::HashSet<_>>();
+            let mut timeline = timeline::Writer::new(&transaction)?;
             let mut insert = transaction.prepare_cached(
                 "INSERT INTO samples (collector_id, check_id, sample_id, sampled_at_ms, sample_json)
                  VALUES (?1, ?2, ?3, ?4, ?5)
@@ -122,17 +133,29 @@ impl Db {
 
             let mut store = |check_id: &str,
                              observation: &Observation,
-                             latest: bool|
+                             latest: bool,
+                             is_app: bool|
              -> Result<Option<StoredSample>> {
                 let sampled_at_ms = received_at_ms.saturating_sub(observation.age_ms);
                 if sampled_at_ms >= cutoff {
-                    insert.execute(params![
+                    let inserted = insert.execute(params![
                         collector_id,
                         check_id,
                         observation.sample_id,
                         sampled_at_ms,
                         serde_json::to_string(&observation.sample)?
                     ])?;
+                    // Use the original sample timestamp only. Retries and heartbeats
+                    // must not turn subsequent, unsampled intervals green.
+                    if inserted != 0 && is_app {
+                        timeline.record(
+                            &collector_id,
+                            check_id,
+                            sampled_at_ms,
+                            received_at_ms,
+                            observation.sample.health,
+                        )?;
+                    }
                 }
 
                 if !latest {
@@ -158,14 +181,24 @@ impl Db {
             };
 
             for entry in &report.history {
-                store(&entry.check_id, &entry.observation, false)?;
+                store(
+                    &entry.check_id,
+                    &entry.observation,
+                    false,
+                    app_ids.contains(entry.check_id.as_str()),
+                )?;
             }
             let checks = report
                 .checks
                 .into_iter()
                 .map(|check| {
                     let latest = match &check.observation {
-                        Some(observation) => store(&check.id, observation, true)?,
+                        Some(observation) => store(
+                            &check.id,
+                            observation,
+                            true,
+                            check.kind == CheckKind::Application,
+                        )?,
                         None => None,
                     };
                     Ok(LatestCheck {
@@ -174,11 +207,13 @@ impl Db {
                         kind: check.kind,
                         stale_after_seconds: check.stale_after_seconds,
                         latest,
+                        history: None,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
             drop(insert);
             drop(find);
+            drop(timeline);
             transaction.execute(
                 "INSERT INTO latest_reports (collector_id, received_at_ms, checks_json)
                  VALUES (?1, ?2, ?3)
@@ -197,26 +232,48 @@ impl Db {
         .await
     }
 
-    pub async fn latest(&self) -> Result<HashMap<String, LatestReport>> {
-        self.call(|conn| {
+    pub async fn latest(
+        &self,
+        enrolled: Vec<String>,
+        range: timeline::Range,
+    ) -> Result<HashMap<String, LatestReport>> {
+        self.call(move |conn| {
             let mut statement = conn.prepare_cached(
-                "SELECT collector_id, received_at_ms, checks_json FROM latest_reports",
+                "SELECT received_at_ms, checks_json FROM latest_reports WHERE collector_id = ?1",
             )?;
-            let mut rows = statement.query([])?;
+            let mut timeline = timeline::Reader::new(conn, range)?;
             let mut reports = HashMap::new();
-            while let Some(row) = rows.next()? {
-                let checks: String = row.get(2)?;
+            for collector in enrolled {
+                let row = statement
+                    .query_row(params![collector], |row| {
+                        Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .optional()?;
+                let Some((received_at_ms, json)) = row else {
+                    continue;
+                };
+                let mut checks: Vec<LatestCheck> = serde_json::from_str(&json)?;
+                for check in checks
+                    .iter_mut()
+                    .filter(|check| check.kind == CheckKind::Application)
+                {
+                    check.history = Some(timeline.series(&collector, &check.id)?);
+                }
                 reports.insert(
-                    row.get(0)?,
+                    collector,
                     LatestReport {
-                        received_at_ms: row.get(1)?,
-                        checks: serde_json::from_str(&checks)?,
+                        received_at_ms,
+                        checks,
                     },
                 );
             }
             Ok(reports)
         })
         .await
+    }
+
+    pub async fn prune_timeline(&self, now: u64) -> Result<usize> {
+        self.call(move |conn| timeline::prune(conn, now)).await
     }
 
     pub async fn history(
@@ -286,6 +343,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn duplicate_app_samples_do_not_create_new_bars() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let step = 1_800_000;
+        let now = 100 * step;
+        let mut report = payload(10);
+        report.checks[0].id = "api".into();
+        report.checks[0].kind = CheckKind::Application;
+        report.history[0].check_id = "api".into();
+
+        db.record("host".into(), report.clone(), now + 20, 86_400_000)
+            .await
+            .unwrap();
+        db.record("host".into(), report, now + step + 100, 86_400_000)
+            .await
+            .unwrap();
+        let range = timeline::Window::parse("24h")
+            .unwrap()
+            .range(now + step + 100);
+        let latest = db.latest(vec!["host".into()], range).await.unwrap();
+        let check = &latest["host"].checks[0];
+        assert!(check.history.as_deref().unwrap().ends_with(".o."));
+    }
+
+    #[tokio::test]
     async fn ingestion_is_idempotent_and_heartbeat_does_not_refresh_sample() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         db.record("host".into(), payload(200), 10_000, 60_000)
@@ -297,7 +378,8 @@ mod tests {
         let history = db.history("host".into(), "cpu".into(), 10).await.unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].sampled_at_ms, 9_800);
-        let mut latest = db.latest().await.unwrap();
+        let range = timeline::Window::parse("24h").unwrap().range(12_000);
+        let mut latest = db.latest(vec!["host".into()], range).await.unwrap();
         let report = latest.remove("host").unwrap();
         assert_eq!(report.received_at_ms, 12_000);
         assert_eq!(

@@ -1,3 +1,4 @@
+use crate::timeline::Window;
 use anyhow::{Result, ensure};
 use mesh_health_core::{required_secret, valid_id, valid_text};
 use serde::Deserialize;
@@ -16,6 +17,8 @@ pub struct Config {
     pub dashboard_enabled: bool,
     #[serde(default = "default_refresh")]
     pub dashboard_refresh_seconds: u64,
+    #[serde(default = "default_history_window")]
+    pub dashboard_history_window: String,
     pub read_user: String,
     pub read_token_env: String,
     #[serde(default = "default_retention")]
@@ -48,6 +51,7 @@ pub struct Prepared {
     pub database: PathBuf,
     pub dashboard_enabled: bool,
     pub dashboard_refresh_seconds: u64,
+    pub dashboard_history_window: Window,
     pub read_user: String,
     pub read_token: String,
     pub retention_ms: u64,
@@ -60,6 +64,9 @@ fn default_retention() -> u32 {
 }
 fn default_refresh() -> u64 {
     5
+}
+fn default_history_window() -> String {
+    "24h".into()
 }
 fn default_stale() -> u64 {
     30
@@ -127,6 +134,7 @@ impl Config {
             database: self.database,
             dashboard_enabled: self.dashboard_enabled,
             dashboard_refresh_seconds: self.dashboard_refresh_seconds,
+            dashboard_history_window: Window::parse(&self.dashboard_history_window)?,
             read_user: self.read_user,
             read_token,
             retention_ms: u64::from(self.retention_days) * 86_400_000,

@@ -21,7 +21,7 @@ Every monitored server samples its local resources and calls its configured appl
 ## Capabilities and Constraints
 
 - Fleet health first, current issues beside it, servers and their applications underneath.
-- The dashboard has no administration or monitoring configuration. Sampling rates, thresholds, enrolled collectors and monitored endpoints live in TOML.
+- Application history is visible alongside each app. The dashboard has no administration or configuration; the history window, sampling rates, thresholds, enrolled collectors, and monitored endpoints live in TOML.
 - Running the dashboard is optional. The deployment target is Coolify on Linux.
 - The design draft uses labeled sample data; it does not represent a live fleet.
 

@@ -43,6 +43,8 @@ pub struct CheckView {
     pub http_status: Option<u16>,
     pub sampled_at_ms: Option<u64>,
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -58,6 +60,8 @@ pub struct Issue {
     pub scope: Scope,
     pub health: Health,
     pub server_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
     pub title: String,
     pub detail: String,
 }
@@ -99,6 +103,7 @@ pub fn current(
                     scope: Scope::Reporting,
                     health: Health::Unknown,
                     server_id: server.id.clone(),
+                    check_id: None,
                     title: format!("{} · {title}", server.name),
                     detail,
                 });
@@ -121,6 +126,7 @@ pub fn current(
                         },
                         health: check.health,
                         server_id: server.id.clone(),
+                        check_id: Some(check.id.clone()),
                         title: format!("{} · {}", server.name, check.label),
                         detail: check
                             .detail
@@ -206,6 +212,7 @@ fn check_view(check: LatestCheck, reporting: Reporting, now: u64) -> CheckView {
         http_status,
         sampled_at_ms,
         detail,
+        history: check.history,
     }
 }
 
@@ -230,6 +237,7 @@ mod tests {
                 label: "Check".into(),
                 kind,
                 stale_after_seconds: 8,
+                history: (kind == CheckKind::Application).then(|| "..x".into()),
                 latest: Some(StoredSample {
                     sampled_at_ms: sample_at,
                     sample: mesh_health_core::Sample {
@@ -260,6 +268,10 @@ mod tests {
         assert_eq!(snapshot.health, Health::Unknown);
         assert_eq!(snapshot.servers[0].reporting, Reporting::Stale);
         assert_eq!(snapshot.servers[0].checks[0].value, None);
+        assert_eq!(
+            snapshot.servers[0].checks[0].history.as_deref(),
+            Some("..x")
+        );
         assert_eq!(snapshot.servers[1].reporting, Reporting::Waiting);
         assert_eq!(snapshot.issues.len(), 2);
         assert!(
@@ -303,6 +315,7 @@ mod tests {
         );
         assert_eq!(snapshot.health, Health::Down);
         assert_eq!(snapshot.issues[0].scope, Scope::Application);
+        assert_eq!(snapshot.issues[0].check_id.as_deref(), Some("check"));
         assert_eq!(snapshot.issues[1].scope, Scope::Server);
     }
 }

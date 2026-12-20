@@ -230,6 +230,11 @@ def main():
             assert status == 200, f"status endpoint returned HTTP {status}"
             return json.loads(body)
 
+        def app_history(record):
+            series = next(check["history"] for check in record["servers"][0]["checks"] if check["id"] == "test-app")
+            assert len(series) == record["app_history"]["bucket_count"]
+            return series
+
         def history(check):
             status, _, body = request(origin, f"/api/v1/history/test-node/{check}?limit=100", credential)
             assert status == 200, f"history endpoint returned HTTP {status}"
@@ -253,6 +258,7 @@ def main():
             waiting = snapshot()
             assert waiting["health"] == "unknown" and waiting["servers"][0]["reporting"] == "waiting"
             assert waiting["refresh_every_seconds"] == 2
+            assert waiting["app_history"]["window"] == "24h"
             print("vault readiness, private dashboard/API, scoped ingest, and waiting state: OK", flush=True)
 
             collector = ExitStack()
@@ -268,6 +274,8 @@ def main():
             assert 0 <= checks["disk"]["value"] <= 100 and checks["disk-io"]["value"] == 0
             assert checks["download"]["value"] > 0 and checks["upload"]["value"] > 0
             assert checks["test-app"]["http_status"] == 200
+            assert app_history(clear).endswith("o") and "." in app_history(clear)
+            assert "history" not in checks["cpu"]
             before_restart = history("test-app")[0]["sampled_at_ms"]
             print("CPU, memory, temperature, fan, space, disk I/O, download, upload, app endpoint: OK", flush=True)
 
@@ -282,7 +290,8 @@ def main():
             degraded = wait_for("temperature and application warnings", two_issues)
             assert {issue["scope"] for issue in degraded["issues"]} == {"server", "application"}
             assert any("92°C" in issue["detail"] and "90°C" in issue["detail"] for issue in degraded["issues"])
-            assert any("429" in issue["detail"] for issue in degraded["issues"])
+            assert any("429" in issue["detail"] and issue["check_id"] == "test-app" for issue in degraded["issues"])
+            assert "w" in app_history(degraded)
             with Probes.lock:
                 Probes.status = 503
             stopped = wait_for("application HTTP 503 to roll up as critical", lambda: state("down"))
@@ -290,19 +299,26 @@ def main():
             with Probes.lock:
                 Probes.status = 200
             temp.write_text("61000\n")
-            wait_for("recovery to All good", lambda: state("ok"))
-            print("server warning, application degradation, application outage, and recovery: OK", flush=True)
+            recovered = wait_for("recovery to All good", lambda: state("ok"))
+            assert "x" in app_history(recovered)
+            print("server warning, app degradation, outage, recovery, and retained incident bar: OK", flush=True)
 
         # The collector stays running through the vault outage. Read samples taken in that gap after restart.
         offline_since = time.time_ns() // 1_000_000
         time.sleep(3.5)
         back_at = time.time_ns() // 1_000_000
-        vault_cfg.write_text(vault_cfg.read_text().replace("dashboard_enabled = true", "dashboard_enabled = false"))
+        vault_cfg.write_text(
+            vault_cfg.read_text().replace("dashboard_enabled = true", "dashboard_enabled = false")
+            .replace("dashboard_refresh_seconds = 2", 'dashboard_refresh_seconds = 2\ndashboard_history_window = "52w"')
+        )
         with process(vault_path, vault_cfg, env, root / "vault-headless.log"):
             wait_for("headless vault readiness", lambda: request(origin, "/healthz")[0] == 200)
             assert request(origin, "/", credential)[0] == 404
             assert request(origin, "/assets/dashboard.js", credential)[0] == 404
-            wait_for("collector reporting after restart", lambda: state("ok"))
+            after_restart = wait_for("collector reporting after restart", lambda: state("ok"))
+            assert after_restart["app_history"]["window"] == "52w"
+            assert after_restart["app_history"]["bucket_ms"] == 7 * 24 * 3_600_000
+            assert "x" in app_history(after_restart)
             saved = wait_for("queued measurements made while the vault was down", lambda: [
                 sample for sample in history("test-app") if offline_since + 350 < sample["sampled_at_ms"] < back_at - 350
             ])

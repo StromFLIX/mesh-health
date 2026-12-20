@@ -12,43 +12,23 @@
 </head>
 <body data-mode="live">
   <a class="skip" href="#main">Skip to fleet status</a>
-  <header class="masthead">
-    <div class="shell masthead-inner">
-      <div class="brand">
-        <svg class="mark" aria-hidden="true" viewBox="0 0 32 32">
-          <rect width="32" height="32" rx="8" fill="#234a3b"/>
-          <path d="m10 10 6 6 7-6m-7 6v7" fill="none" stroke="#daeadd" stroke-width="1.5" stroke-linecap="round"/>
-          <circle cx="16" cy="16" r="2.65" fill="#f5faf1"/>
-          <circle cx="10" cy="10" r="2" fill="#cde4cc"/>
-          <circle cx="23" cy="10" r="2" fill="#cde4cc"/>
-          <circle cx="16" cy="23" r="2" fill="#cde4cc"/>
-        </svg>
-        <span>Mesh Health</span>
-      </div>
-      <span class="feed" id="feed" data-state="unknown"><span class="dot" aria-hidden="true"></span><span id="feed-text">Connecting</span></span>
-    </div>
-  </header>
-
   <main class="shell" id="main" tabindex="-1">
     <div class="page-heading">
-      <div>
-        <h1>Fleet status</h1>
-        <p>Health checks for your servers and the apps they run.</p>
-      </div>
-      <div class="refresh" id="refresh" hidden>
-        <span id="refresh-label">Last refreshed</span>
+      <h1>Fleet status</h1>
+      <p class="refresh" id="refresh" hidden>
+        <span id="refresh-label">Updated</span>
         <time id="refresh-time"></time>
-      </div>
+      </p>
     </div>
 
     <section class="overview" aria-label="Fleet overview">
       <div class="verdict" id="verdict" data-state="unknown">
         <span class="state-symbol" id="state-symbol" aria-hidden="true"></span>
-        <div>
+        <div class="verdict-copy">
           <h2 id="verdict-title">Checking status…</h2>
-          <p id="verdict-detail">Waiting for the first response from the vault.</p>
+          <p id="verdict-detail">Waiting for the vault.</p>
+          <p class="coverage" id="coverage" hidden></p>
         </div>
-        <p class="coverage" id="coverage" hidden></p>
         <span class="sr-only" id="announcement" role="status"></span>
       </div>
       <section class="issues" aria-labelledby="issues-heading">
@@ -62,16 +42,29 @@
 
     <section class="fleet" aria-labelledby="fleet-heading">
       <div class="section-heading">
-        <h2 id="fleet-heading">Servers</h2>
-        <p id="fleet-count"></p>
+        <div class="fleet-heading">
+          <h2 id="fleet-heading" tabindex="-1">Servers</h2>
+          <p id="fleet-count"></p>
+        </div>
+        <div class="history-key" id="history-key" hidden>
+          <p>App history <strong id="history-window"></strong></p>
+          <ul aria-label="History legend">
+            <li data-bucket="o">Up</li>
+            <li data-bucket="w">Degraded</li>
+            <li data-bucket="x">Down</li>
+            <li data-bucket=".">Unconfirmed</li>
+          </ul>
+        </div>
       </div>
       <div class="servers" id="servers"></div>
+      <p class="sr-only" id="history-instructions">Each bar shows the worst recorded result in that interval, oldest first. Use the arrow keys to inspect an interval.</p>
+      <span class="sr-only" id="history-announcement" role="status"></span>
+      <div class="history-tooltip" id="history-tooltip" aria-hidden="true" hidden>
+        <strong id="history-result"></strong>
+        <span id="history-time"></span>
+      </div>
     </section>
+    <noscript><p class="noscript">JavaScript is needed to read and refresh fleet status.</p></noscript>
   </main>
-  <footer class="shell footer">
-    <span>Mesh Health <span aria-hidden="true">/</span> Status dashboard</span>
-    <span id="footer-note">Refreshes every 5 seconds.</span>
-  </footer>
-  <noscript><p class="shell noscript">JavaScript is needed to read and refresh fleet status.</p></noscript>
 </body>
 </html>

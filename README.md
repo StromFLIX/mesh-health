@@ -12,7 +12,7 @@ server C · health-collector ──┘                      └→ optional dash
 | --- | --- |
 | `health-collector` | Samples Linux metrics and calls configured HTTP health endpoints. Sends heartbeats and observations to the vault. No listening port. |
 | `health-vault` | Authenticates collectors, stores samples and history, and computes which checks are current, degraded, critical, or unconfirmed. |
-| `health-vault-frontend` | Shows the fleet verdict on the left, current issues on the right, and servers with their apps underneath. No settings, admin UI, or separate web process. |
+| `health-vault-frontend` | Shows the fleet verdict and current issues above compact server sections, with a status history strip for every app. No settings, admin UI, or separate web process. |
 
 ## Run locally
 
@@ -40,7 +40,7 @@ The vault and each collector load a TOML file at startup. Restart the relevant p
 - **Collector:** [config/collector.toml](config/collector.toml) has a vault origin, a matching collector ID and secret, a report interval, and one `[[checks]]` entry per metric or app. Each check has its own `every_seconds` interval, optional `stale_after_seconds`, and optional `limits`. Network probes also accept `timeout_seconds`. A slow probe does not block another probe or the heartbeat.
 - **Limits:** `warn_above` and `warn_below` produce a degradation; `critical_above` and `critical_below` produce a critical issue. Comparisons are strict. Missing sensors, expired readings, and silent collectors are **unconfirmed**, never green.
 - **App checks:** an HTTP GET measures time to response headers. Expect any 2xx (default) or configure an exact 2xx with `expected_status`. Latency limits can degrade an otherwise successful request; specific codes can be listed in `degraded_statuses`. Other unexpected codes, connection failures, and timeouts are failures. Redirects are not followed, and response bodies are not interpreted. For a protected endpoint, use `bearer_token_env`.
-- **Dashboard:** set `dashboard_enabled = false` for API-only operation, or set `dashboard_refresh_seconds` to change polling. The frontend exposes no configuration controls.
+- **Dashboard:** set `dashboard_enabled = false` for API-only operation, or set `dashboard_refresh_seconds` to change polling. Set `dashboard_history_window` on the vault to a whole number of hours, days, or weeks, from `1h` to `52w` (default `"24h"`; examples: `"7d"`, `"30d"`, `"52w"`). There is no window picker or configuration UI.
 
 [config/optional-checks.toml](config/optional-checks.toml) covers checks that need hardware or endpoints specific to a host:
 
@@ -51,7 +51,13 @@ The vault and each collector load a TOML file at startup. Restart the relevant p
 | Disk space and I/O | Filesystem occupancy at a configured mounted path, and percentage of time a named block device is busy. These are separate checks. |
 | Download and upload | Actual timed bytes in Mbps to a configured HTTP(S) endpoint. Choose an off-site endpoint you control or have permission to use, a download that can serve the configured byte count, and an upload endpoint that consumes the whole POST before acknowledging. This measures your path to that endpoint, not a standardized ISP speed test. Keep these probes infrequent. |
 
-The collector buffers up to 1,024 pending samples in RAM. It retries reports in batches of up to 96 queued observations, with a current snapshot on every report; the vault deduplicates history. Older queued samples can be dropped during long outages or if check rates outpace reports; the queue is lost on collector restart. Once stored, history survives vault restarts. There is no alert delivery, historical dashboard, or HA vault in this draft.
+The collector buffers up to 1,024 pending samples in RAM. It retries reports in batches of up to 96 queued observations, with a current snapshot on every report; the vault deduplicates history. Older queued samples can be dropped during long outages or if check rates outpace reports; the queue is lost on collector restart. Once stored, history survives vault restarts. There is no alert delivery or HA vault in this draft.
+
+### App history
+
+Each bar shows the **worst recorded app status** in a time interval. Green is up, amber is degraded, red is down, and gray means no confirmed reading. A green interval is not a guarantee of continuous availability between checks. Hover, tap, or focus a strip and use the arrow keys for its time and result. The current app status is separate: a recovered app can be up now and still show a red bar from earlier.
+
+The vault keeps bounded summaries separately from raw samples. For example, the 24-hour window shows half-hour bars and the 52-week window shows weekly bars. Intervals are time-aligned; the first and last can overlap a window boundary. Increasing the window does not require raising raw `retention_days`. On upgrade, the vault seeds summaries from retained raw samples for apps in the last known inventory. Time before available records remains gray.
 
 ### Vault HTTP endpoints
 
@@ -59,9 +65,11 @@ The collector buffers up to 1,024 pending samples in RAM. It retries reports in 
 | --- | --- |
 | `GET /healthz` | None; readiness of the vault and its storage, no fleet data. |
 | `GET /` | HTTP Basic, if the dashboard is enabled. |
-| `GET /api/v1/status` | HTTP Basic; current servers, checks, and issues. |
+| `GET /api/v1/status` | HTTP Basic; current servers, checks, issues, and summarized app history. |
 | `GET /api/v1/history/{collector}/{check}?limit=120` | HTTP Basic; recent stored samples, newest first, up to 1,000. |
 | `POST /api/v1/collectors/{collector}/report` | Bearer secret unique to the enrolled collector. |
+
+The status API includes shared `app_history` metadata (window label, first aligned bucket timestamp, duration in milliseconds per bucket, and bucket count). Each application check has a `history` string with one character per bucket, oldest first: `o` up, `w` degraded, `x` down, `?` unconfirmed, and `.` no samples.
 
 Use HTTPS outside local development. Read and write credentials are separate. Keep fleet data on a private network or VPN if possible.
 

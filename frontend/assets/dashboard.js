@@ -1,8 +1,8 @@
 const states = {
-  ok: { title: 'All good', text: 'All monitored checks are within their configured limits.', label: 'Operational', icon: 'check' },
-  degraded: { title: 'Needs attention', text: 'At least one check is outside its normal range.', label: 'Degraded', icon: 'warning' },
+  ok: { title: 'All good', text: 'All checks are within their configured limits.', label: 'Operational', icon: 'check' },
+  degraded: { title: 'Needs attention', text: 'One or more checks are degraded.', label: 'Degraded', icon: 'warning' },
   down: { title: 'Critical issues', text: 'A check failed or crossed a critical limit.', label: 'Critical', icon: 'critical' },
-  unknown: { title: 'Status unconfirmed', text: 'Some checks have not reported a current reading.', label: 'Unconfirmed', icon: 'unknown' },
+  unknown: { title: 'Status unconfirmed', text: 'Some readings are missing or stale.', label: 'Unconfirmed', icon: 'unknown' },
 };
 
 const units = {
@@ -15,21 +15,33 @@ const icons = {
   warning: 'M10.3 4.7 3.1 17.4a1.6 1.6 0 0 0 1.4 2.4h15a1.6 1.6 0 0 0 1.4-2.4L13.7 4.7a2 2 0 0 0-3.4 0ZM12 9v4m0 3h.01',
   critical: 'M9 3h6l6 6v6l-6 6H9l-6-6V9l6-6Zm.5 6.5 5 5m0-5-5 5',
   unknown: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Zm-2.4-11.3a2.45 2.45 0 1 1 3.8 2c-.9.55-1.4 1.1-1.4 1.9m0 3.25h.01',
-  coverage: 'M5 6h14M5 12h14M5 18h14M2 6h.01M2 12h.01M2 18h.01',
   arrow: 'M4.5 12h14m-5-5 5 5-5 5',
-  server: 'M5 4.5h14A1.5 1.5 0 0 1 20.5 6v3A1.5 1.5 0 0 1 19 10.5H5A1.5 1.5 0 0 1 3.5 9V6A1.5 1.5 0 0 1 5 4.5Zm0 9h14a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18v-3A1.5 1.5 0 0 1 5 13.5Zm2.4-6h.01m-.01 9h.01m9.69-9h1m-1 9h1',
+};
+const buckets = {
+  o: { label: 'Up', state: 'ok', marks: [[1, 16]] },
+  w: { label: 'Degraded', state: 'degraded', marks: [[5, 12]] },
+  x: { label: 'Down', state: 'down', marks: [[1, 6], [11, 6]] },
+  '?': { label: 'Unconfirmed', state: 'unknown', marks: [[12, 5]] },
+  '.': { label: 'No samples', state: 'unknown', marks: [[12, 5]] },
 };
 
 const $ = id => document.getElementById(id);
+const svgNode = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
 const demo = document.body.dataset.mode === 'demo';
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+const zone = demo ? { timeZone: 'UTC' } : {};
 const clock = new Intl.DateTimeFormat('en-GB', {
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  ...(demo ? { timeZone: 'UTC' } : {}),
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', ...zone,
 });
+const intervalTime = new Intl.DateTimeFormat('en-GB', {
+  year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...zone,
+});
+const appId = (server, check) => `app-${server}:${check}`;
+const cards = new Map();
+const charts = new WeakMap();
 let refreshSeconds = 5;
 let shownIssues;
-let shownServers;
+let selection;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -39,12 +51,11 @@ function element(tag, className, text) {
 }
 
 function icon(name, className) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
+  const svg = svgNode('svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   if (className) svg.setAttribute('class', className);
-  const path = document.createElementNS(ns, 'path');
+  const path = svgNode('path');
   path.setAttribute('d', icons[name]);
   path.setAttribute('fill', 'none');
   path.setAttribute('stroke', 'currentColor');
@@ -65,9 +76,9 @@ function dot() {
   return node;
 }
 
-function badge(health, label, className = 'badge') {
+function badge(health, label) {
   const state = stateOf(health);
-  const node = element('span', className);
+  const node = element('span', 'badge');
   node.dataset.state = state;
   node.append(dot(), element('span', null, label ?? states[state].label));
   return node;
@@ -84,17 +95,18 @@ function issueRow(issue) {
   const hasServer = Boolean(issue.server_id);
   const row = element(hasServer ? 'a' : 'div', hasServer ? 'issue-link' : 'issue-static');
   if (hasServer) {
-    row.href = `#server-${encodeURIComponent(issue.server_id)}`;
-    row.dataset.issue = JSON.stringify([issue.server_id, issue.scope, issue.title]);
+    const target = issue.scope === 'application' && issue.check_id
+      ? appId(issue.server_id, issue.check_id) : `server-${issue.server_id}`;
+    row.href = `#${target}`;
+    row.dataset.issue = JSON.stringify([issue.server_id, issue.scope, issue.check_id ?? issue.title]);
   }
   const state = stateOf(issue.health);
   row.dataset.state = state;
-  const copy = element('div', 'issue-copy');
-  copy.append(
-    element('span', 'issue-scope', scopeLabels[issue.scope] ?? 'Status issue'),
-    element('strong', 'issue-title', issue.title),
-    element('p', 'issue-detail', issue.detail),
-  );
+  const copy = element('div');
+  const label = element('div', 'issue-label');
+  label.append(element('span', 'issue-scope', scopeLabels[issue.scope] ?? 'Status issue'),
+    element('strong', 'issue-title', issue.title));
+  copy.append(label, element('p', 'issue-detail', issue.detail));
   row.append(icon(states[state].icon, 'issue-icon'), copy);
   if (hasServer) row.append(icon('arrow', 'issue-arrow'));
   item.append(row);
@@ -112,14 +124,14 @@ function renderIssues(issues, health, empty) {
   count.textContent = issues.length;
   count.setAttribute('aria-label', `${issues.length} current ${issues.length === 1 ? 'issue' : 'issues'}`);
   if (issues.length) {
+    const scroll = container.firstElementChild?.scrollTop;
     const list = element('ul', 'issue-list');
     list.append(...issues.map(issueRow));
     container.replaceChildren(list);
+    if (scroll) list.scrollTop = scroll;
   } else if (health === 'ok') {
-    const note = element('div', 'clear-note');
-    const copy = element('div');
-    copy.append(element('strong', null, 'No open issues'), element('p', null, 'Servers and applications are operating normally.'));
-    note.append(icon('check'), copy);
+    const note = element('p', 'clear-note');
+    note.append(icon('check'), 'No open issues');
     container.replaceChildren(note);
   } else {
     container.replaceChildren(element('p', 'issue-empty', empty));
@@ -138,30 +150,202 @@ function metric(check) {
   const cell = element('div', 'metric');
   const state = stateOf(check.health);
   cell.dataset.state = state;
-  const reading = element('dd');
-  reading.append(element('strong', null, formatValue(check)));
+  const reading = element('dd', null, formatValue(check));
   if (state !== 'ok') {
     const label = state === 'degraded' ? 'Warning' : state === 'unknown' ? 'Unavailable' : 'Critical';
-    reading.append(element('small', null, label));
+    reading.append(icon(states[state].icon), element('span', 'sr-only', label));
   }
   cell.append(element('dt', null, check.label), reading);
   return cell;
 }
 
-function application(check) {
+function createApp(server, check) {
   const row = element('li', 'app');
+  row.id = appId(server, check);
+  row.tabIndex = -1;
+  const name = element('span', 'app-name');
+  const timeline = element('div', 'timeline');
   const result = element('span', 'app-result');
+  row.append(name, timeline, result);
+  return { row, name, timeline, result };
+}
+
+function renderApp(view, check, range, now) {
   const state = stateOf(check.health);
   const httpFailure = Number.isInteger(check.http_status) && (check.http_status < 200 || check.http_status >= 300);
-  const down = state === 'down' && (httpFailure || check.http_status == null);
-  if (httpFailure && (state === 'down' || state === 'degraded')) {
-    result.append(element('span', 'app-measurement', `HTTP ${check.http_status}`));
-  } else if (Number.isFinite(check.value)) {
-    result.append(element('span', 'app-measurement', formatValue(check)));
+  const measurement = httpFailure && (state === 'down' || state === 'degraded')
+    ? `HTTP ${check.http_status}` : Number.isFinite(check.value) ? formatValue(check) : '';
+  const label = state === 'ok' ? 'Up'
+    : state === 'down' && (httpFailure || check.http_status == null) ? 'Down' : states[state].label;
+  const key = JSON.stringify([check.label, state, measurement, label]);
+  if (key !== view.key) {
+    view.key = key;
+    view.name.textContent = check.label;
+    view.result.replaceChildren();
+    if (measurement) view.result.append(element('span', 'app-measurement', measurement));
+    const status = element('span', 'app-state', label);
+    status.dataset.state = state;
+    view.result.append(status);
   }
-  result.append(badge(state, down ? 'Down' : undefined, 'app-state'));
-  row.append(element('span', 'app-name', check.label), result);
-  return row;
+  loadTimeline(view.timeline, check, range, now);
+}
+
+function historyRange(raw) {
+  if (!raw || !/^\d+(h|d|w)$/.test(raw.window)) return null;
+  const { first_bucket_at_ms: first, bucket_ms: step, bucket_count: count } = raw;
+  if (!Number.isSafeInteger(first) || first < 0 || !Number.isSafeInteger(step) || step < 1
+      || !Number.isInteger(count) || count < 1 || count > 64 || first + step * count > 8.64e15) return null;
+  return { window: raw.window, first, step, count };
+}
+
+function loadTimeline(node, check, range, now) {
+  const history = check.history;
+  if (!range || typeof history !== 'string' || history.length !== range.count || /[^owx?.]/.test(history)) {
+    if (selection?.node === node) dismissHistory();
+    if (charts.has(node) || !node.firstChild) {
+      charts.delete(node);
+      node.replaceChildren(element('span', 'timeline-missing', 'History unavailable'));
+      node.removeAttribute('tabindex');
+      node.removeAttribute('role');
+      node.removeAttribute('aria-label');
+      node.removeAttribute('aria-describedby');
+    }
+    return;
+  }
+
+  let chart = charts.get(node);
+  if (!chart) {
+    const svg = svgNode('svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    const paths = Object.fromEntries(Object.keys(buckets).filter(code => code !== '?').map(code => {
+      const path = svgNode('path');
+      path.dataset.bucket = code;
+      svg.append(path);
+      return [code, path];
+    }));
+    const marker = svgNode('rect');
+    marker.setAttribute('class', 'timeline-marker');
+    marker.setAttribute('width', '9.1');
+    marker.setAttribute('height', '17');
+    marker.setAttribute('y', '.5');
+    marker.setAttribute('visibility', 'hidden');
+    svg.append(marker);
+    node.tabIndex = 0;
+    node.setAttribute('role', 'group');
+    node.setAttribute('aria-describedby', 'history-instructions');
+    node.replaceChildren(svg);
+    chart = { svg, paths, marker };
+    charts.set(node, chart);
+  }
+
+  if (chart.history !== history) {
+    const shapes = { o: [], w: [], x: [], '.': [] };
+    [...history].forEach((code, i) => {
+      for (const [y, height] of buckets[code].marks) {
+        shapes[code === '?' ? '.' : code].push(`M${i * 10 + 1} ${y}h8v${height}h-8z`);
+      }
+    });
+    chart.svg.setAttribute('viewBox', `0 0 ${history.length * 10} 18`);
+    for (const [code, path] of Object.entries(chart.paths)) path.setAttribute('d', shapes[code].join(''));
+  }
+  const key = JSON.stringify([history, check.label, range.window]);
+  if (chart.key !== key) {
+    const counts = new Map();
+    for (const code of history) counts.set(code, (counts.get(code) ?? 0) + 1);
+    const summary = Object.entries(buckets).filter(([code]) => counts.has(code))
+      .map(([code, bucket]) => `${counts.get(code)} ${bucket.label.toLowerCase()}`).join(', ');
+    node.setAttribute('aria-label', `${check.label}, last ${range.window}: ${summary}.`);
+    chart.key = key;
+  }
+  const previousRange = chart.range;
+  const changed = chart.history !== history || previousRange?.first !== range.first || previousRange?.step !== range.step;
+  Object.assign(chart, { history, range, now, label: check.label });
+  if (changed && previousRange && selection?.node === node) {
+    const selectedTime = previousRange.first + selection.index * previousRange.step;
+    showHistory(node, Math.floor((selectedTime - range.first) / range.step), selection.announce);
+  }
+}
+
+function dismissHistory() {
+  if (!selection) return;
+  charts.get(selection.node)?.marker.setAttribute('visibility', 'hidden');
+  $('history-tooltip').hidden = true;
+  selection = undefined;
+}
+
+function showHistory(node, index, announce = false) {
+  const { history, range, now, label, marker, svg } = charts.get(node);
+  const i = Math.min(history.length - 1, Math.max(0, index));
+  if (selection?.node !== node) dismissHistory();
+  selection = { node, index: i, announce };
+  marker.setAttribute('x', String(i * 10 + .45));
+  marker.setAttribute('visibility', 'visible');
+  const start = range.first + range.step * i;
+  const end = Math.max(start, Math.min(start + range.step, now));
+  const times = intervalTime.formatRange(start, end) + (demo ? ' UTC' : '');
+  const bucket = buckets[history[i]];
+  const tooltip = $('history-tooltip');
+  tooltip.dataset.state = bucket.state;
+  $('history-result').textContent = bucket.label;
+  $('history-time').textContent = times;
+  tooltip.hidden = false;
+  const bounds = svg.getBoundingClientRect();
+  const target = node.getBoundingClientRect();
+  const box = tooltip.getBoundingClientRect();
+  const left = bounds.left + (i + .5) * bounds.width / history.length - box.width / 2;
+  const above = target.top - box.height;
+  tooltip.style.left = `${Math.max(8, Math.min(left, document.documentElement.clientWidth - box.width - 8))}px`;
+  tooltip.style.top = `${above < 8 ? target.bottom : above}px`;
+  if (announce) $('history-announcement').textContent = `${label}. ${times}. ${bucket.label}. Interval ${i + 1} of ${history.length}.`;
+}
+
+function bindHistory() {
+  const container = $('servers');
+  const chartFrom = event => event.target instanceof Element ? event.target.closest('.timeline') : null;
+  const pointAt = event => {
+    const node = chartFrom(event);
+    const chart = charts.get(node);
+    if (!chart) return;
+    const bounds = chart.svg.getBoundingClientRect();
+    if (!bounds.width) return;
+    const index = Math.floor((event.clientX - bounds.left) * chart.history.length / bounds.width);
+    if (node !== selection?.node || index !== selection.index) showHistory(node, index);
+  };
+  container.addEventListener('pointermove', event => { if (event.pointerType !== 'touch') pointAt(event); });
+  const tooltip = $('history-tooltip');
+  const leaveHistory = event => {
+    const node = selection?.node;
+    const next = event.relatedTarget;
+    if (node && !node.contains(next) && !tooltip.contains(next) && document.activeElement !== node) dismissHistory();
+  };
+  container.addEventListener('pointerout', event => {
+    if (chartFrom(event) === selection?.node) leaveHistory(event);
+  });
+  tooltip.addEventListener('pointerleave', leaveHistory);
+  container.addEventListener('click', event => { if (event.detail) pointAt(event); });
+  container.addEventListener('focusin', event => {
+    const chart = charts.get(event.target);
+    if (chart && event.target.matches(':focus-visible')) showHistory(event.target, chart.history.length - 1, true);
+  });
+  container.addEventListener('focusout', event => {
+    if (event.target === selection?.node) dismissHistory();
+  });
+  container.addEventListener('keydown', event => {
+    const chart = charts.get(event.target);
+    if (!chart) return;
+    const index = selection?.node === event.target ? selection.index : chart.history.length - 1;
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: chart.history.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    showHistory(event.target, next, true);
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') dismissHistory(); });
+  document.addEventListener('pointerdown', event => {
+    if (!chartFrom(event) && !tooltip.contains(event.target)) dismissHistory();
+  });
+  window.addEventListener('scroll', dismissHistory, { passive: true });
+  window.addEventListener('resize', dismissHistory);
 }
 
 function age(now, timestamp) {
@@ -179,55 +363,98 @@ function reportLabel(server, now) {
   return '';
 }
 
-function serverCard(server, now) {
+function createCard(id) {
   const card = element('article', 'server');
-  card.id = `server-${server.id}`;
+  card.id = `server-${id}`;
   card.tabIndex = -1;
   const head = element('header', 'server-header');
-  const identity = element('div');
-  const title = element('h3', null, server.name);
-  title.id = `name-${server.id}`;
+  const identity = element('div', 'server-identity');
+  const title = element('h3');
+  title.id = `name-${id}`;
   card.setAttribute('aria-labelledby', title.id);
-  identity.append(title);
-  const location = [server.location, reportLabel(server, now)].filter(Boolean).join(' · ');
-  if (location) identity.append(element('p', null, location));
-  const label = server.reporting === 'stale' ? 'Not reporting' : server.reporting === 'waiting' ? 'Waiting' : undefined;
-  head.append(icon('server', 'server-icon'), identity, badge(server.health, label));
-  card.append(head);
-  if (!server.checks.length) {
-    card.append(element('p', 'no-data', 'Checks will appear when this server first reports.'));
-    return card;
-  }
-  const metrics = server.checks.filter(check => check.kind !== 'application');
-  const apps = server.checks.filter(check => check.kind === 'application');
-  if (metrics.length) {
-    const grid = element('dl', 'metrics');
-    grid.setAttribute('aria-label', 'Server metrics');
-    grid.append(...metrics.map(metric));
-    card.append(grid);
-  }
-  const appSection = element('div', 'apps');
-  appSection.append(element('h4', null, 'Applications'));
-  if (apps.length) {
-    const list = element('ul');
-    list.append(...apps.map(application));
-    appSection.append(list);
-  } else {
-    appSection.append(element('p', 'no-data', 'No application checks configured.'));
-  }
-  card.append(appSection);
-  return card;
+  const location = element('p');
+  const status = element('div');
+  identity.append(title, location);
+  head.append(identity, status);
+  const metrics = element('dl', 'metrics');
+  metrics.setAttribute('aria-label', 'Server metrics');
+  const list = element('ul', 'apps');
+  list.setAttribute('aria-label', 'Application checks');
+  const empty = element('p', 'no-data');
+  card.append(head, metrics, list, empty);
+  return { card, title, location, status, metrics, list, empty, apps: new Map() };
 }
 
-function renderServers(servers, empty, now) {
-  const key = JSON.stringify([servers, empty, servers.map(server => reportLabel(server, now))]);
-  if (key === shownServers) return;
-  shownServers = key;
+function syncText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function removeMissing(views, keep, key) {
+  for (const [id, view] of views) {
+    const node = view[key];
+    if (!keep.has(id)) {
+      if (selection && node.contains(selection.node)) dismissHistory();
+      node.remove();
+      views.delete(id);
+    }
+  }
+}
+
+function renderCard(view, server, range, now) {
+  syncText(view.title, server.name);
+  const location = [server.location, reportLabel(server, now)].filter(Boolean).join(' · ');
+  syncText(view.location, location);
+  view.location.hidden = !location;
+  const label = server.reporting === 'stale' ? 'Not reporting' : server.reporting === 'waiting' ? 'Waiting' : states[stateOf(server.health)].label;
+  const badgeKey = `${server.health}:${label}`;
+  if (view.badgeKey !== badgeKey) {
+    view.status.replaceChildren(badge(server.health, label));
+    view.badgeKey = badgeKey;
+  }
+  const metrics = server.checks.filter(check => check.kind !== 'application');
+  const key = JSON.stringify(metrics.map(({ id, label, kind, value, health }) => [id, label, kind, value, health]));
+  if (view.metricsKey !== key) {
+    view.metrics.replaceChildren(...metrics.map(metric));
+    view.metrics.hidden = !metrics.length;
+    view.metricsKey = key;
+  }
+  const apps = server.checks.filter(check => check.kind === 'application');
+  view.list.hidden = !apps.length;
+  view.empty.hidden = !!apps.length;
+  if (!apps.length) syncText(view.empty, server.checks.length ? 'No application checks configured.' : 'Waiting for checks from this server.');
+  removeMissing(view.apps, new Set(apps.map(check => check.id)), 'row');
+  apps.forEach((check, index) => {
+    let app = view.apps.get(check.id);
+    if (!app) view.apps.set(check.id, app = createApp(server.id, check.id));
+    renderApp(app, check, range, now);
+    const next = view.list.children[index] ?? null;
+    if (next !== app.row) view.list.insertBefore(app.row, next);
+  });
+}
+
+function renderServers(servers, empty, now, range) {
   const container = $('servers');
-  const focusedServer = container.contains(document.activeElement) ? document.activeElement.closest('.server')?.id : null;
-  if (servers.length) container.replaceChildren(...servers.map(server => serverCard(server, now)));
-  else container.replaceChildren(element('p', 'fleet-empty', empty));
-  if (focusedServer) $(focusedServer)?.focus({ preventScroll: true });
+  const focused = document.activeElement;
+  const fallback = focused.closest('.server');
+  removeMissing(cards, new Set(servers.map(server => server.id)), 'card');
+  if (!servers.length) {
+    if (!container.firstElementChild) container.append(element('p', 'fleet-empty'));
+    syncText(container.firstElementChild, empty);
+    if (fallback) $('fleet-heading').focus({ preventScroll: true });
+    return;
+  }
+  container.querySelector('.fleet-empty')?.remove();
+  servers.forEach((server, index) => {
+    let card = cards.get(server.id);
+    if (!card) cards.set(server.id, card = createCard(server.id));
+    renderCard(card, server, range, now);
+    const next = container.children[index] ?? null;
+    if (next !== card.card) container.insertBefore(card.card, next);
+  });
+  if (fallback && document.activeElement !== focused) {
+    const target = focused.isConnected ? focused : fallback.isConnected ? fallback : $('fleet-heading');
+    target.focus({ preventScroll: true });
+  }
 }
 
 function render(snapshot, connectionFailed = false) {
@@ -238,11 +465,6 @@ function render(snapshot, connectionFailed = false) {
   const title = connectionFailed ? 'Vault unreachable' : !hasServers ? 'Awaiting collectors' : state.title;
   const text = connectionFailed ? 'Current server and application health cannot be confirmed.'
     : !hasServers ? 'No servers are enrolled in this vault yet.' : state.text;
-  const feed = $('feed');
-  feed.dataset.state = demo || connectionFailed ? 'unknown' : 'ok';
-  $('feed-text').textContent = demo ? 'Sample data' : connectionFailed ? 'Feed unavailable' : 'Live feed';
-  if (demo) feed.dataset.demo = '';
-
   $('verdict').dataset.state = health;
   $('verdict-title').textContent = title;
   $('verdict-detail').textContent = text;
@@ -253,7 +475,7 @@ function render(snapshot, connectionFailed = false) {
   const reporting = servers.filter(server => server.reporting === 'fresh').length;
   const coverage = $('coverage');
   coverage.hidden = !hasServers;
-  if (hasServers) coverage.replaceChildren(icon('coverage'), `${reporting} of ${servers.length} ${servers.length === 1 ? 'server' : 'servers'} reporting`);
+  if (hasServers) syncText(coverage, `${reporting} of ${servers.length} ${servers.length === 1 ? 'server' : 'servers'} reporting`);
 
   if (Number.isFinite(now)) {
     const time = $('refresh-time');
@@ -261,7 +483,7 @@ function render(snapshot, connectionFailed = false) {
     time.dateTime = date.toISOString();
     time.textContent = `${clock.format(date)}${demo ? ' UTC' : ''}`;
     time.title = date.toISOString();
-    $('refresh-label').textContent = demo ? 'Sample snapshot' : 'Last refreshed';
+    $('refresh-label').textContent = demo ? 'Sample data ·' : 'Updated';
     $('refresh').hidden = false;
   } else if (connectionFailed) {
     $('refresh-label').textContent = 'Last successful refresh';
@@ -271,11 +493,13 @@ function render(snapshot, connectionFailed = false) {
 
   renderIssues(issues, health, 'There are no enrolled servers to check.');
   const appCount = servers.reduce((total, server) => total + server.checks.filter(check => check.kind === 'application').length, 0);
-  $('fleet-count').textContent = hasServers ? `${servers.length} ${servers.length === 1 ? 'server' : 'servers'} · ${appCount} app ${appCount === 1 ? 'check' : 'checks'}` : '';
-  const empty = connectionFailed ? 'Server readings will return when the vault connection recovers.'
+  syncText($('fleet-count'), hasServers ? `${servers.length} monitored · ${appCount} ${appCount === 1 ? 'app' : 'apps'}` : '');
+  const range = historyRange(snapshot.app_history);
+  $('history-key').hidden = !range || !appCount;
+  if (range) syncText($('history-window'), range.window);
+  const empty = connectionFailed ? 'Server readings will return when the vault reconnects.'
     : 'Enroll a collector in the vault configuration to start receiving readings.';
-  renderServers(servers, empty, now);
-  $('footer-note').textContent = demo ? 'Illustrative snapshot · Not a live feed' : `Refreshes every ${refreshSeconds} ${refreshSeconds === 1 ? 'second' : 'seconds'}.`;
+  renderServers(servers, empty, now, range);
 }
 
 async function poll() {
@@ -299,6 +523,8 @@ async function poll() {
 }
 
 $('state-symbol').append(icon('unknown'));
+$('state-symbol').dataset.icon = 'unknown';
+bindHistory();
 if (demo) {
   render(JSON.parse($('preview-snapshot').textContent));
 } else {

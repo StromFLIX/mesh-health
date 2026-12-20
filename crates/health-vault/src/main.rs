@@ -1,6 +1,7 @@
 mod config;
 mod status;
 mod store;
+mod timeline;
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -33,6 +34,7 @@ struct Vault {
     read_credential: String,
     retention_ms: u64,
     dashboard_refresh_seconds: u64,
+    dashboard_history_window: timeline::Window,
 }
 
 type AppState = Arc<Vault>;
@@ -63,6 +65,7 @@ async fn main() -> Result<()> {
         read_credential: STANDARD.encode(format!("{}:{}", config.read_user, config.read_token)),
         retention_ms: config.retention_ms,
         dashboard_refresh_seconds: config.dashboard_refresh_seconds,
+        dashboard_history_window: config.dashboard_history_window,
     });
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
@@ -199,13 +202,32 @@ struct StatusResponse {
     #[serde(flatten)]
     snapshot: status::Snapshot,
     refresh_every_seconds: u64,
+    app_history: AppHistory,
+}
+
+#[derive(Serialize)]
+struct AppHistory {
+    window: String,
+    #[serde(flatten)]
+    range: timeline::Range,
 }
 
 async fn snapshot(State(state): State<AppState>) -> Response {
-    match state.db.latest().await {
+    let now = unix_ms();
+    let range = state.dashboard_history_window.range(now);
+    let enrolled = state
+        .servers
+        .iter()
+        .map(|server| server.id.clone())
+        .collect();
+    match state.db.latest(enrolled, range).await {
         Ok(reports) => Json(StatusResponse {
-            snapshot: status::current(&state.servers, reports, unix_ms()),
+            snapshot: status::current(&state.servers, reports, now),
             refresh_every_seconds: state.dashboard_refresh_seconds,
+            app_history: AppHistory {
+                window: state.dashboard_history_window.label.clone(),
+                range,
+            },
         })
         .into_response(),
         Err(error) => database_error(error),
@@ -257,11 +279,17 @@ async fn maintain(db: Db, retention_ms: u64) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let cutoff = unix_ms().saturating_sub(retention_ms);
+        let now = unix_ms();
+        let cutoff = now.saturating_sub(retention_ms);
         loop {
-            match db.prune_batch(cutoff).await {
-                Ok(n) if n < 5_000 => break,
-                Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            let sweep = async {
+                let raw = db.prune_batch(cutoff).await?;
+                let summaries = db.prune_timeline(now).await?;
+                Ok::<_, anyhow::Error>(raw >= 5_000 || summaries >= 1_000)
+            };
+            match sweep.await {
+                Ok(false) => break,
+                Ok(true) => tokio::time::sleep(Duration::from_millis(50)).await,
                 Err(error) => {
                     tracing::warn!(%error, "could not enforce sample retention; will retry");
                     break;
