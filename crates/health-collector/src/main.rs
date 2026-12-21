@@ -294,7 +294,7 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
     match tokio::time::timeout(timeout, async {
         let started = Instant::now();
         match probe {
-            Probe::Application { url, expected_status, degraded_statuses, token } => {
+            Probe::Application { url, expected_status, degraded_statuses, unconfirmed_statuses, token } => {
                 let mut request = client.get(url.clone()).header(header::CACHE_CONTROL, "no-cache, no-store");
                 if let Some(token) = token { request = request.bearer_auth(token); }
                 let elapsed = || started.elapsed().as_secs_f64() * 1_000.0;
@@ -302,7 +302,10 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                     Ok(response) => {
                         let status = response.status();
                         let value = elapsed();
-                        if degraded_statuses.contains(&status.as_u16()) {
+                        if unconfirmed_statuses.contains(&status.as_u16()) {
+                            Sample { health: Health::Unknown, value: None, http_status: Some(status.as_u16()),
+                                detail: Some(format!("Health endpoint returned HTTP {}, configured as unconfirmed.", status.as_u16())) }
+                        } else if degraded_statuses.contains(&status.as_u16()) {
                             Sample { health: Health::Degraded, value: Some(value), http_status: Some(status.as_u16()),
                                 detail: Some(format!("Health endpoint returned HTTP {}, configured as degraded.", status.as_u16())) }
                         } else if expected_status.map_or_else(|| status.is_success(), |code| code == status.as_u16()) {

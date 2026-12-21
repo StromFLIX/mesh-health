@@ -165,6 +165,8 @@ pub enum Source {
         expected_status: Option<u16>,
         #[serde(default)]
         degraded_statuses: Vec<u16>,
+        #[serde(default)]
+        unconfirmed_statuses: Vec<u16>,
         bearer_token_env: Option<String>,
     },
     UnconfiguredApplication {
@@ -192,6 +194,7 @@ pub enum Probe {
         url: Url,
         expected_status: Option<u16>,
         degraded_statuses: Vec<u16>,
+        unconfirmed_statuses: Vec<u16>,
         token: Option<String>,
     },
     Download {
@@ -407,6 +410,7 @@ impl Check {
                 url,
                 expected_status,
                 degraded_statuses,
+                unconfirmed_statuses,
                 bearer_token_env,
             } => {
                 ensure!(
@@ -424,6 +428,15 @@ impl Check {
                             .all(|s| (200..=599).contains(s) && Some(*s) != expected_status),
                     "invalid degraded_statuses (use up to 16 statuses excluding expected_status)"
                 );
+                ensure!(
+                    unconfirmed_statuses.len() <= 16
+                        && unconfirmed_statuses.iter().all(|s| {
+                            (400..=599).contains(s)
+                                && Some(*s) != expected_status
+                                && !degraded_statuses.contains(s)
+                        }),
+                    "invalid unconfirmed_statuses (use up to 16 4xx/5xx statuses that do not overlap expected or degraded statuses)"
+                );
                 let token = bearer_token_env
                     .map(|name| required_secret(&name, 1))
                     .transpose()?;
@@ -431,6 +444,7 @@ impl Check {
                     url: http_url(&url)?,
                     expected_status,
                     degraded_statuses,
+                    unconfirmed_statuses,
                     token,
                 }
             }

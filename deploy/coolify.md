@@ -15,6 +15,18 @@ Use `/compose.coolify.yml` for a Git-based Docker Compose application on the hos
 
 For additional hosts, use the separate vault and collector templates below, or add a separate collector app and enroll it in the vault.
 
+### Private runtime health checks
+
+[`runtime-health/adapter.py`](runtime-health/adapter.py) is an optional read-only adapter for services without a suitable HTTP health endpoint. Run it with Python 3.13 and `temporalio==1.20.0` on the worker network, publishing container port `8080` only to a host-loopback port (for example `127.0.0.1:18675`). Do not configure a public route or mount the Docker socket. Set these runtime variables:
+
+| Endpoint | Configuration and signal |
+| --- | --- |
+| `/temporal` | `TEMPORAL_ADDRESS`: calls the Temporal frontend gRPC health service. |
+| `/degiro-daily` | `TEMPORAL_NAMESPACE` and `TEMPORAL_SCHEDULE_ID`: matches the latest expected calendar slot (including Temporal's jitter) to the schedule's own recent actions and reads the workflow execution status. Manual triggers outside the expected slot do not count. A missing or still-running execution gets one hour from its expected start before it is treated as degraded. |
+| `/pullup` | `COOLIFY_URL`, `PULLUP_UUID`, and `COOLIFY_READ_TOKEN`: uses the application status from the Coolify API, not just HTTP success. Create a dedicated token with only the `read` ability and set it as a runtime secret in Coolify. Use HTTPS or the internal `http://coolify:8080` origin. |
+
+Use a normal collector application check per endpoint with a timeout above the adapter's seven-second Temporal deadline, `expected_status = 200`, and `unconfirmed_statuses = [424]`. The adapter returns `424` for a pending first run or unavailable upstream evidence and `503` for a confirmed problem (or unreachable Temporal frontend). Replace existing placeholder checks by ID instead of adding duplicate IDs so their dashboard groups and history stay intact.
+
 ## 1. Prepare files and credentials for separate applications
 
 1. On the vault host, copy `config/vault.container.toml` to a persistent host path such as `/opt/mesh-health/vault.toml`. Keep the listen address at `0.0.0.0:8080` and the database under `/var/lib/mesh-health`. Enroll each real collector with its ID, name, location if useful, and a distinct `token_env`. Choose a separate `MESH_READ_TOKEN` for the dashboard and read API.

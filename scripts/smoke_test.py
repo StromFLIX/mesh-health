@@ -210,7 +210,7 @@ id = "test-app"
 label = "Test app"
 every_seconds = 1
 timeout_seconds = 2
-source = {{ kind = "application", url = "http://127.0.0.1:{probe_port}/health", expected_status = 200, degraded_statuses = [429] }}
+source = {{ kind = "application", url = "http://127.0.0.1:{probe_port}/health", expected_status = 200, degraded_statuses = [429], unconfirmed_statuses = [424] }}
 ''')
     checks_dir = root / "checks.d"
     checks_dir.mkdir()
@@ -338,8 +338,17 @@ def main():
             assert stopped["health"] == "degraded"
             assert all(issue["health"] == "degraded" for issue in stopped["issues"])
             with Probes.lock:
-                Probes.status = 200
+                Probes.status = 424
             temp.write_text("61000\n")
+
+            def unconfirmed_app():
+                current = snapshot()
+                app = next(c for c in current["servers"][0]["checks"] if c["id"] == "test-app")
+                return current if app["health"] == "unknown" and app.get("http_status") == 424 else None
+
+            wait_for("application HTTP 424 to report as unconfirmed", unconfirmed_app)
+            with Probes.lock:
+                Probes.status = 200
             recovered = wait_for("recovery to All good", lambda: state("ok"))
             assert "w" in app_history(recovered)
             print("server warning, app degradation, outage, recovery, and retained incident bar: OK", flush=True)
