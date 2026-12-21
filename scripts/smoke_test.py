@@ -173,6 +173,7 @@ source = {{ kind = "memory" }}
 id = "temperature"
 label = "Temperature"
 every_seconds = 1
+average_over_seconds = 3
 source = {{ kind = "temperature" }}
 limits = {{ warn_above = 90, critical_above = 97 }}
 
@@ -330,7 +331,10 @@ def main():
 
             degraded = wait_for("temperature and application warnings", two_issues)
             assert {issue["scope"] for issue in degraded["issues"]} == {"server", "application"}
-            assert any("92°C" in issue["detail"] and "90°C" in issue["detail"] for issue in degraded["issues"])
+            assert any(
+                "Rolling average" in issue["detail"] and "90°C" in issue["detail"]
+                for issue in degraded["issues"]
+            )
             assert any(
                 "429" in issue["detail"] and issue["check_id"] == "test-app"
                 and issue["title"] == "Test node · Test service · API" for issue in degraded["issues"]

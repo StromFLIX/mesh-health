@@ -2,8 +2,9 @@
 
 [[checks]]
 id = "temperature"
-label = "Temperature"
+label = "Temperature (30m avg)"
 every_seconds = 10
+average_over_seconds = 1800
 # Auto-detects the highest temperature. To pin one sensor, add
 # sensor = "class/hwmon/hwmon0/temp1_input" inside the source table.
 source = { kind = "temperature" }

@@ -9,10 +9,11 @@ sysfs = "/host/sys"
 
 [[checks]]
 id = "cpu"
-label = "CPU"
+label = "CPU (30m avg)"
 every_seconds = 5
+average_over_seconds = 1800
 source = { kind = "cpu" }
-limits = { warn_above = 85 }
+limits = { warn_above = 90 }
 
 [[checks]]
 id = "memory"

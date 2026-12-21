@@ -120,6 +120,7 @@ pub struct Check {
     #[serde(skip)]
     pub application: Option<ApplicationGroup>,
     pub every_seconds: u64,
+    pub average_over_seconds: Option<u64>,
     #[serde(default)]
     pub initial_delay_seconds: u64,
     pub stale_after_seconds: Option<u64>,
@@ -179,6 +180,7 @@ pub struct PreparedCheck {
     pub label: String,
     pub application: Option<ApplicationGroup>,
     pub every_seconds: u64,
+    pub average_over_seconds: Option<u64>,
     pub initial_delay_seconds: u64,
     pub stale_after_seconds: u64,
     pub timeout_seconds: u64,
@@ -360,6 +362,16 @@ impl Check {
             "timeout_seconds must be 1–120"
         );
         self.limits.validate()?;
+        if let Some(window) = self.average_over_seconds {
+            ensure!(
+                matches!(&self.source, Source::Cpu | Source::Temperature { .. }),
+                "average_over_seconds is supported only for CPU and temperature"
+            );
+            ensure!(
+                (2 * self.every_seconds..=3_600).contains(&window),
+                "average_over_seconds must cover at least two sample intervals and at most one hour"
+            );
+        }
         let stale_after_seconds = self.stale_after_seconds.unwrap_or(
             2 * self.every_seconds + 2 * report_interval + self.timeout_seconds + report_timeout,
         );
@@ -469,6 +481,7 @@ impl Check {
             label: self.label,
             application: self.application,
             every_seconds: self.every_seconds,
+            average_over_seconds: self.average_over_seconds,
             initial_delay_seconds: self.initial_delay_seconds,
             stale_after_seconds,
             timeout_seconds: self.timeout_seconds,
@@ -548,6 +561,17 @@ mod tests {
             checks: vec![ApplicationMember::Id("vault".into())],
         });
         config
+    }
+
+    #[test]
+    fn averaging_is_limited_to_cpu_and_temperature_with_enough_samples() {
+        let mut cpu = config().checks.remove(0);
+        assert!(cpu.average_over_seconds.is_some());
+        cpu.average_over_seconds = Some(cpu.every_seconds);
+        assert!(cpu.prepare(5, 5).is_err());
+        let mut memory = config().checks.remove(1);
+        memory.average_over_seconds = Some(1800);
+        assert!(memory.prepare(5, 5).is_err());
     }
 
     #[test]

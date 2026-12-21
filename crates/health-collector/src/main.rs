@@ -1,3 +1,4 @@
+mod average;
 mod config;
 mod dns;
 mod linux;
@@ -241,6 +242,12 @@ async fn sample_loop(
             // /proc, /sys and statvfs are synchronous. Keep them off the async executor;
             // don't launch a second read on top of a stuck filesystem read.
             let mut sampler = Sampler::new(local);
+            let mut average = check.average_over_seconds.map(|seconds| {
+                average::Average::new(
+                    Duration::from_secs(seconds),
+                    Duration::from_secs(check.every_seconds),
+                )
+            });
             loop {
                 interval.tick().await;
                 let roots = roots.clone();
@@ -252,8 +259,31 @@ async fn sample_loop(
                 .expect("local sampler task panicked");
                 sampler = returned;
                 let sample = match measurement {
-                    Ok(value) => check.limits.evaluate(value, kind),
-                    Err(reason) => Sample::unavailable(reason),
+                    Ok(value) => {
+                        if let Some(average) = &mut average {
+                            match average.observe(Instant::now(), value, kind == CheckKind::Cpu) {
+                                Some(mean) => {
+                                    let mut sample = check.limits.evaluate(mean, kind);
+                                    if let Some(detail) = &mut sample.detail {
+                                        *detail =
+                                            detail.replacen("Measured ", "Rolling average ", 1);
+                                    }
+                                    sample
+                                }
+                                None => Sample::unavailable(
+                                    "Waiting for a full window of readings for the rolling average.",
+                                ),
+                            }
+                        } else {
+                            check.limits.evaluate(value, kind)
+                        }
+                    }
+                    Err(reason) => {
+                        if let Some(average) = &mut average {
+                            average.reset();
+                        }
+                        Sample::unavailable(reason)
+                    }
                 };
                 record(&state, index, &check.id, sample, &mut last_health);
             }
