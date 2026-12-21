@@ -44,6 +44,7 @@ pub struct CheckView {
     pub value: Option<f64>,
     pub http_status: Option<u16>,
     pub sampled_at_ms: Option<u64>,
+    pub warming_up: bool,
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<String>,
@@ -119,7 +120,10 @@ pub fn current(
                 (a.kind == CheckKind::Application).cmp(&(b.kind == CheckKind::Application))
             });
             if reporting == Reporting::Fresh {
-                for check in checks.iter().filter(|check| check.health != Health::Ok) {
+                for check in checks
+                    .iter()
+                    .filter(|check| check.health != Health::Ok && !check.warming_up)
+                {
                     issues.push(Issue {
                         scope: if check.kind == CheckKind::Application {
                             Scope::Application
@@ -144,6 +148,7 @@ pub fn current(
             }
             let health = checks
                 .iter()
+                .filter(|check| !check.warming_up)
                 .map(|check| check.health)
                 .max()
                 .unwrap_or(Health::Unknown);
@@ -175,7 +180,7 @@ pub fn current(
 
 fn check_view(check: LatestCheck, reporting: Reporting, now: u64) -> CheckView {
     let sampled_at_ms = check.latest.as_ref().map(|latest| latest.sampled_at_ms);
-    let (health, value, http_status, detail) = match (reporting, check.latest) {
+    let (health, value, http_status, detail, warming_up) = match (reporting, check.latest) {
         (
             Reporting::Fresh,
             Some(StoredSample {
@@ -187,6 +192,7 @@ fn check_view(check: LatestCheck, reporting: Reporting, now: u64) -> CheckView {
             sample.value,
             sample.http_status,
             sample.detail,
+            sample.warming_up,
         ),
         (Reporting::Fresh, Some(_)) => (
             Health::Unknown,
@@ -196,18 +202,21 @@ fn check_view(check: LatestCheck, reporting: Reporting, now: u64) -> CheckView {
                 "Last reading is at least {} seconds old.",
                 check.stale_after_seconds
             )),
+            false,
         ),
         (Reporting::Fresh, None) => (
             Health::Unknown,
             None,
             None,
             Some("Waiting for the first reading.".into()),
+            false,
         ),
         (_, _) => (
             Health::Unknown,
             None,
             None,
             Some("Collector is not reporting.".into()),
+            false,
         ),
     };
     CheckView {
@@ -219,6 +228,7 @@ fn check_view(check: LatestCheck, reporting: Reporting, now: u64) -> CheckView {
         value,
         http_status,
         sampled_at_ms,
+        warming_up,
         detail,
         history: check.history,
     }
@@ -251,6 +261,7 @@ mod tests {
                     sampled_at_ms: sample_at,
                     sample: mesh_health_core::Sample {
                         health,
+                        warming_up: false,
                         value: Some(1.0),
                         http_status: None,
                         detail: Some("Measured issue.".into()),

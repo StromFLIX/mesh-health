@@ -66,6 +66,12 @@ a { color: inherit; text-underline-offset: .2em; }
 .verdict h2 { font-size: 2.5rem; font-weight: 760; letter-spacing: -.04em; overflow-wrap: anywhere; }
 .verdict p { margin-top: .28rem; max-width: 48ch; font-size: .875rem; }
 .verdict .coverage { margin-top: .72rem; font-size: .75rem; font-weight: 650; }
+.investigate { margin-top: 16px; }
+.investigate > p { font-size: .75rem; font-weight: 720; }
+.investigate ul { list-style: none; display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 0; padding: 0; }
+.investigate-link { display: grid; align-content: start; gap: 5px; width: min(112px, 100%); font-size: .6875rem; font-weight: 680; text-decoration: none; overflow-wrap: anywhere; }
+.investigate-link:hover { text-decoration: underline; }
+.investigate-link svg { display: block; width: 100%; aspect-ratio: 1; background: #fff; fill: #000; shape-rendering: crispEdges; }
 
 .issues { min-width: 0; padding: 14px 22px 6px; }
 .issues-heading, .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; }
@@ -109,7 +115,7 @@ a { color: inherit; text-underline-offset: .2em; }
 
 .servers { display: grid; gap: 12px; }
 .server { min-width: 0; scroll-margin-top: 16px; padding: 11px 16px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.server:target, .app:target { outline: 2px solid var(--focus); outline-offset: 2px; }
+.server:target, .app:target, .app-group-header:has(.app-group-title:target) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .server-header { display: flex; align-items: start; justify-content: space-between; gap: 6px 10px; }
 .server-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 9px; min-width: 0; }
 .server-header h3 { font-size: 1rem; font-weight: 760; overflow-wrap: anywhere; }
@@ -120,7 +126,8 @@ a { color: inherit; text-underline-offset: .2em; }
 .metric { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 .32rem; min-width: 0; max-width: 100%; font-size: .75rem; overflow-wrap: anywhere; }
 .metric dt, .app-measurement { color: var(--muted); }
 .metric dd { display: inline-flex; align-items: center; gap: 3px; color: var(--state-ink, var(--ink)); font-weight: 700; font-variant-numeric: tabular-nums; }
-.metric[data-state="ok"] dd { color: var(--ink); }
+.metric[data-state="ok"] dd, .metric-warming dd { color: var(--ink); }
+.metric-note { color: var(--muted); font-size: .625rem; font-weight: 550; }
 .metric svg { width: 13px; height: 13px; flex: none; }
 .app-groups, .apps { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); margin: 8px 0 0; padding: 0; }
 .app-groups { align-items: start; gap: 10px 22px; }

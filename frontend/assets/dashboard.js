@@ -44,6 +44,9 @@ const charts = new WeakMap();
 let refreshSeconds = 5;
 let shownIssues;
 let shownIncidents;
+let shownInvestigation;
+let investigationTargets = [];
+let recentIncidents = [];
 let selection;
 const incidentTime = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -168,14 +171,16 @@ function incidentRow(incident) {
   const state = incident.health === 'down' ? 'down' : 'degraded';
   item.dataset.state = state;
   const title = element('h3');
-  const target = $(appId(server, check)) ?? $(`server-${server}`);
+  const target = $(incident.target_id) ?? $(appId(server, check)) ?? $(`server-${server}`);
+  const affected = incident.affected_checks ?? [];
+  const label = affected.length > 1 ? targetLabel(target) || incident.title : incident.title;
   if (target) {
-    const link = element('a', 'incident-detail-link', incident.title);
+    const link = element('a', 'incident-detail-link', label);
     link.href = `#${target.id}`;
     link.dataset.incident = JSON.stringify([server, check, recovery]);
     title.append(link);
   } else {
-    title.textContent = incident.title;
+    title.textContent = label;
   }
   const times = element('div', 'incident-meta');
   times.append(incidentStamp('First seen', first), incidentStamp('Recovered', recovery));
@@ -186,6 +191,7 @@ function incidentRow(incident) {
     heading.append(element('span', 'incident-occurrences', `${incident.occurrences} occurrences`));
   }
   copy.append(heading, times);
+  if (affected.length > 1) copy.append(element('p', 'incident-description', `Affected checks: ${affected.join(', ')}`));
   if (incident.detail) copy.append(element('p', 'incident-description', incident.detail));
   item.append(icon(states[state].icon, 'issue-icon'), copy);
   return item;
@@ -207,8 +213,10 @@ function renderIncidents(history) {
   const list = $('incident-list');
   const more = $('incident-more');
   const incidents = history?.incidents ?? [];
-  const key = JSON.stringify([history, incidents.map(({ server_id: server, check_id: check }) =>
-    Boolean($(appId(server, check))) ? 'app' : Boolean($(`server-${server}`)) ? 'server' : null)]);
+  recentIncidents = incidents;
+  renderInvestigation();
+  const key = JSON.stringify([history, incidents.map(({ target_id: target, server_id: server, check_id: check }) =>
+    $(target)?.id ?? $(appId(server, check))?.id ?? $(`server-${server}`)?.id)]);
   if (shownIncidents === key) return;
   shownIncidents = key;
   const focused = document.activeElement;
@@ -244,14 +252,96 @@ async function pollIncidents() {
   }
 }
 
+function targetLabel(target) {
+  if (!target) return '';
+  if (target.id === 'fleet-heading') return 'Fleet overview';
+  const server = target.closest('.server')?.querySelector('.server-identity h3')?.textContent;
+  const app = target.matches('.app-group-title') ? target.textContent : target.querySelector('.app-name')?.textContent;
+  return [server, app].filter(Boolean).join(' · ');
+}
+
+function qrImage(url) {
+  const code = window.qrcode(0, 'M');
+  code.addData(url);
+  code.make();
+  const size = code.getModuleCount();
+  const svg = svgNode('svg');
+  svg.setAttribute('viewBox', `-4 -4 ${size + 8} ${size + 8}`);
+  svg.setAttribute('aria-hidden', 'true');
+  const path = svgNode('path');
+  const marks = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (code.isDark(y, x)) marks.push(`M${x} ${y}h1v1h-1z`);
+    }
+  }
+  path.setAttribute('d', marks.join(''));
+  svg.append(path);
+  return svg;
+}
+
+function renderInvestigation() {
+  const targets = new Set(investigationTargets);
+  if (!targets.size) {
+    for (const incident of recentIncidents.slice(0, 3)) {
+      const target = $(incident.target_id) ?? $(appId(incident.server_id, incident.check_id)) ?? $(`server-${incident.server_id}`);
+      if (target) targets.add(target.id);
+    }
+  }
+  if (!targets.size) {
+    const servers = document.querySelectorAll('#servers .server');
+    targets.add(servers.length === 1 ? servers[0].id : 'fleet-heading');
+  }
+  const entries = [...targets].slice(0, 3).map(id => [id, targetLabel($(id))]);
+  const key = JSON.stringify(entries);
+  if (key === shownInvestigation) return;
+  shownInvestigation = key;
+  const list = $('investigate-links');
+  const focused = list.contains(document.activeElement) ? document.activeElement.hash : '';
+  const rows = entries.map(([id, label]) => {
+    const item = element('li');
+    const link = element('a', 'investigate-link');
+    const url = demo ? new URL('https://example.com/mesh-health/') : new URL(location.pathname, location.origin);
+    url.hash = id;
+    link.href = url.hash;
+    try { link.append(qrImage(url.href)); } catch { /* Keep the clickable link if the URL is too long. */ }
+    link.append(element('span', null, label));
+    item.append(link);
+    return item;
+  });
+  list.replaceChildren(...rows);
+  $('investigate').hidden = !rows.length;
+  if (focused) {
+    const links = [...list.querySelectorAll('a')];
+    (links.find(link => link.hash === focused) ?? links[0])?.focus({ preventScroll: true });
+  }
+}
+
+let openedHash;
+function revealHash() {
+  const hash = location.hash ? location.hash.slice(1) : '';
+  if (!hash) { openedHash = ''; return; }
+  if (hash === openedHash) return;
+  const target = $(hash);
+  if (!target) return;
+  openedHash = hash;
+  if (target.matches('.app, .app-group-title')) {
+    const group = target.closest('details');
+    if (group) group.open = true;
+  }
+  target.scrollIntoView({ block: 'nearest' });
+}
+
 function metric(check) {
   const cell = element('div', 'metric');
   const state = stateOf(check.health);
   cell.dataset.state = state;
   const reading = element('dd', null, formatValue(check));
-  if (state !== 'ok') {
-    const label = states[state].label;
-    reading.append(icon(states[state].icon), element('span', 'sr-only', label));
+  if (check.warming_up) {
+    cell.classList.add('metric-warming');
+    reading.append(element('span', 'metric-note', 'Partial avg'));
+  } else if (state !== 'ok') {
+    reading.append(icon(states[state].icon), element('span', 'sr-only', states[state].label));
   }
   cell.append(element('dt', null, check.label), reading);
   return cell;
@@ -559,7 +649,7 @@ function renderCard(view, server, range, now) {
     view.badgeKey = badgeKey;
   }
   const metrics = server.checks.filter(check => check.kind !== 'application');
-  const key = JSON.stringify(metrics.map(({ id, label, kind, value, health }) => [id, label, kind, value, health]));
+  const key = JSON.stringify(metrics.map(({ id, label, kind, value, health, warming_up }) => [id, label, kind, value, health, warming_up]));
   if (view.metricsKey !== key) {
     view.metrics.replaceChildren(...metrics.map(metric));
     view.metrics.hidden = !metrics.length;
@@ -633,7 +723,9 @@ function render(snapshot, connectionFailed = false) {
   const hasServers = servers.length > 0;
   const title = connectionFailed ? 'Vault unreachable' : !hasServers ? 'Awaiting collectors' : state.title;
   const text = connectionFailed ? 'Current server and application health cannot be confirmed.'
-    : !hasServers ? 'No servers are enrolled in this vault yet.' : state.text;
+    : !hasServers ? 'No servers are enrolled in this vault yet.'
+    : health === 'ok' && servers.some(s => s.checks.some(c => c.warming_up))
+      ? 'No active issues. Some averages are still warming up.' : state.text;
   $('verdict').dataset.state = health;
   $('verdict-title').textContent = title;
   $('verdict-detail').textContent = text;
@@ -660,7 +752,8 @@ function render(snapshot, connectionFailed = false) {
   const announcement = `${title}. ${issues.length} current ${issues.length === 1 ? 'issue' : 'issues'}.`;
   if ($('announcement').textContent !== announcement) $('announcement').textContent = announcement;
 
-  renderIssues(issues, health, 'There are no enrolled servers to check.');
+  const warming = servers.some(server => server.checks.some(check => check.warming_up));
+  renderIssues(issues, health, warming ? 'Collecting readings for the rolling averages.' : 'There are no enrolled servers to check.');
   const appCount = servers.reduce((total, server) => {
     const { groups, standalone } = splitApplications(server.checks);
     return total + groups.size + standalone.length;
@@ -672,6 +765,17 @@ function render(snapshot, connectionFailed = false) {
   const empty = connectionFailed ? 'Server readings will return when the vault reconnects.'
     : 'Enroll a collector in the vault configuration to start receiving readings.';
   renderServers(servers, empty, now, range);
+  investigationTargets = issues.flatMap(issue => {
+    const server = servers.find(s => s.id === issue.server_id);
+    if (!server) return [];
+    const check = server.checks.find(c => c.id === issue.check_id);
+    const id = issue.scope === 'application' && check
+      ? (check.application ? groupHeadingId(server.id, check.application.id) : appId(server.id, check.id))
+      : `server-${server.id}`;
+    return $(id) ? [id] : [];
+  });
+  renderInvestigation();
+  revealHash();
 }
 
 async function poll() {
@@ -697,6 +801,7 @@ async function poll() {
 $('state-symbol').append(icon('unknown'));
 $('state-symbol').dataset.icon = 'unknown';
 bindHistory();
+window.addEventListener('hashchange', revealHash);
 $('incident-more').addEventListener('click', event => setIncidentExpansion(event.currentTarget.getAttribute('aria-expanded') !== 'true'));
 if (demo) {
   const data = JSON.parse($('preview-snapshot').textContent);

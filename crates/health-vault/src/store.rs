@@ -293,6 +293,7 @@ impl Db {
                     .optional()?;
                 if let Some(json) = json {
                     let checks: Vec<LatestCheck> = serde_json::from_str(&json)?;
+                    let mut events = Vec::new();
                     for check in &checks {
                         reader.for_check(
                             &server.id,
@@ -300,12 +301,13 @@ impl Db {
                             check,
                             since,
                             now,
-                            &mut results,
+                            &mut events,
                         )?;
                     }
+                    results.extend(incidents::bundle_overlaps(events));
                 }
             }
-            Ok(results)
+            Ok(incidents::newest(results))
         })
         .await
     }
@@ -360,6 +362,7 @@ mod tests {
             age_ms,
             sample: Sample {
                 health: Health::Ok,
+                warming_up: false,
                 value: Some(15.0),
                 http_status: None,
                 detail: None,
@@ -458,7 +461,7 @@ mod tests {
                 found[0].recovered_at_ms,
                 found[0].occurrences
             ),
-            (670_001, 680_000, 1)
+            (670_001, Some(680_000), 1)
         );
         assert_eq!(
             (
@@ -466,7 +469,7 @@ mod tests {
                 found[1].recovered_at_ms,
                 found[1].occurrences
             ),
-            (20_000, 370_000, 3)
+            (20_000, Some(370_000), 3)
         );
         assert_eq!(found[1].title, "Home · CPU");
         assert_eq!(found[1].health, Health::Down);

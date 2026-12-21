@@ -291,6 +291,8 @@ def main():
             assert status == 200 and b"Fleet status" in html
             assert "default-src 'none'" in headers["Content-Security-Policy"]
             assert request(origin, "/assets/dashboard.js", credential)[0] == 200
+            assert request(origin, "/assets/qrcode.js", credential)[0] == 200
+            assert request(origin, "/assets/qrcode.js")[0] == 401
             waiting = snapshot()
             assert waiting["health"] == "unknown" and waiting["servers"][0]["reporting"] == "waiting"
             assert waiting["refresh_every_seconds"] == 2
@@ -302,6 +304,14 @@ def main():
             collector.enter_context(process(
                 collector_path, collector_cfg, env, root / "collector.log", checks_dir, applications
             ))
+            def temperature_sample(warming_up):
+                record = snapshot()
+                reading = next((c for c in record["servers"][0]["checks"] if c["id"] == "temperature"), None)
+                return record if reading and reading["warming_up"] == warming_up and reading["value"] == 61 else None
+
+            warming = wait_for("partial temperature average", lambda: temperature_sample(True))
+            assert not any(i.get("check_id") == "temperature" for i in warming["issues"])
+            wait_for("complete temperature average", lambda: temperature_sample(False))
             clear = wait_for("all configured probes to report", lambda: state("ok"))
             checks = {check["id"]: check for check in clear["servers"][0]["checks"]}
             assert len(checks) == 10 and clear["issues"] == []
@@ -381,6 +391,8 @@ def main():
             past = next(i for i in saved_incidents if i["check_id"] == "test-app")
             assert past["title"] == "Test node · Test service · API" and "503" in past["detail"]
             assert past["health"] == "down" and past["occurrences"] == 2
+            assert past["target_id"] == "application-test-node:test-service"
+            assert past["affected_checks"] == ["API"]
             assert past["first_seen_at_ms"] == first_recovery["first_seen_at_ms"]
             assert past["recovered_at_ms"] > first_recovery["recovered_at_ms"]
             temp_incident = next(i for i in saved_incidents if i["check_id"] == "temperature")

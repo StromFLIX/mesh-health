@@ -1,6 +1,6 @@
 use crate::store::LatestCheck;
 use anyhow::Result;
-use mesh_health_core::{Health, Sample};
+use mesh_health_core::{CheckKind, Health, Sample};
 use rusqlite::{Connection, OptionalExtension, Statement, params};
 use serde::Serialize;
 
@@ -25,11 +25,13 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 pub struct Incident {
     pub server_id: String,
     pub check_id: String,
+    pub target_id: String,
     pub title: String,
+    pub affected_checks: Vec<String>,
     pub health: Health,
     pub detail: Option<String>,
     pub first_seen_at_ms: u64,
-    pub recovered_at_ms: u64,
+    pub recovered_at_ms: Option<u64>,
     pub occurrences: usize,
 }
 
@@ -95,16 +97,8 @@ impl<'a> Reader<'a> {
         incidents: &mut Vec<Incident>,
     ) -> Result<()> {
         let mut next = self.occurrence(server_id, &check.id, since, now, now.saturating_add(1))?;
-        for _ in 0..=LIMIT {
-            let Some(mut earliest) = next.take() else {
-                break;
-            };
-            let recovery = earliest.recovered_at_ms;
-            if recovery.is_some_and(|at| {
-                incidents.len() == LIMIT && at < incidents[LIMIT - 1].recovered_at_ms
-            }) {
-                break;
-            }
+        while let Some(mut earliest) = next.take() {
+            let recovered_at_ms = earliest.recovered_at_ms;
             let last_bad = earliest.last_bad_at_ms;
             let mut occurrences = 1;
             while let Some(boundary) = earliest.previous_ok {
@@ -122,10 +116,6 @@ impl<'a> Reader<'a> {
                 earliest = older;
                 occurrences += 1;
             }
-            // If a repeat is still open, leave the whole bundle out of recovered history.
-            let Some(recovered_at_ms) = recovery else {
-                continue;
-            };
             let first_seen_at_ms = earliest.first_seen_at_ms;
             let worst: Option<String> = self
                 .first_down
@@ -140,24 +130,25 @@ impl<'a> Reader<'a> {
                 Some(app) => format!("{server_name} · {} · {}", app.name, check.label),
                 None => format!("{server_name} · {}", check.label),
             };
+            let target_id = match &check.application {
+                Some(app) => format!("application-{server_id}:{}", app.id),
+                None if check.kind == CheckKind::Application => {
+                    format!("app-{server_id}:{}", check.id)
+                }
+                None => format!("server-{server_id}"),
+            };
             incidents.push(Incident {
                 server_id: server_id.into(),
                 check_id: check.id.clone(),
+                target_id,
                 title,
+                affected_checks: vec![check.label.clone()],
                 health: sample.health,
                 detail: sample.detail,
                 first_seen_at_ms,
                 recovered_at_ms,
                 occurrences,
             });
-            incidents.sort_unstable_by(|a, b| {
-                b.recovered_at_ms
-                    .cmp(&a.recovered_at_ms)
-                    .then_with(|| b.first_seen_at_ms.cmp(&a.first_seen_at_ms))
-                    .then_with(|| a.server_id.cmp(&b.server_id))
-                    .then_with(|| a.check_id.cmp(&b.check_id))
-            });
-            incidents.truncate(LIMIT);
         }
         Ok(())
     }
@@ -192,6 +183,58 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Group overlapping intervals with the same investigation target. Keep open
+/// intervals in the sweep so a related, still-active incident isn't called recovered.
+pub fn bundle_overlaps(mut events: Vec<Incident>) -> Vec<Incident> {
+    events.sort_unstable_by(|a, b| {
+        a.target_id
+            .cmp(&b.target_id)
+            .then_with(|| a.first_seen_at_ms.cmp(&b.first_seen_at_ms))
+            .then_with(|| a.check_id.cmp(&b.check_id))
+    });
+    let mut bundles: Vec<Incident> = Vec::new();
+    for event in events {
+        if let Some(last) = bundles.last_mut()
+            && last.target_id == event.target_id
+            && last
+                .recovered_at_ms
+                .is_none_or(|end| event.first_seen_at_ms <= end)
+        {
+            last.recovered_at_ms = last
+                .recovered_at_ms
+                .zip(event.recovered_at_ms)
+                .map(|(a, b)| a.max(b));
+            last.occurrences += event.occurrences;
+            for label in event.affected_checks {
+                if !last.affected_checks.contains(&label) {
+                    last.affected_checks.push(label);
+                }
+            }
+            if event.health > last.health {
+                last.health = event.health;
+                last.detail = event.detail;
+                last.title = event.title;
+                last.check_id = event.check_id;
+            }
+        } else {
+            bundles.push(event);
+        }
+    }
+    bundles.retain(|item| item.recovered_at_ms.is_some());
+    newest(bundles)
+}
+
+pub fn newest(mut bundles: Vec<Incident>) -> Vec<Incident> {
+    bundles.sort_unstable_by(|a, b| {
+        b.recovered_at_ms
+            .cmp(&a.recovered_at_ms)
+            .then_with(|| b.first_seen_at_ms.cmp(&a.first_seen_at_ms))
+            .then_with(|| a.target_id.cmp(&b.target_id))
+    });
+    bundles.truncate(LIMIT);
+    bundles
+}
+
 fn time(
     statement: &mut Statement<'_>,
     server: &str,
@@ -202,4 +245,64 @@ fn time(
     Ok(statement
         .query_row(params![server, check, lower, upper], |row| row.get(0))
         .optional()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn incident(target_id: &str, check_id: &str, first: u64, recovery: Option<u64>) -> Incident {
+        Incident {
+            server_id: "host".into(),
+            target_id: target_id.into(),
+            check_id: check_id.into(),
+            title: check_id.into(),
+            affected_checks: vec![check_id.into()],
+            health: Health::Degraded,
+            detail: None,
+            first_seen_at_ms: first,
+            recovered_at_ms: recovery,
+            occurrences: 1,
+        }
+    }
+
+    #[test]
+    fn bundles_transitive_overlaps_per_target_and_preserves_worst_severity() {
+        let server = "server-host";
+        let mut heat = incident(server, "temperature", 3, Some(7));
+        heat.health = Health::Down;
+        heat.detail = Some("Too hot".into());
+        let bundles = bundle_overlaps(vec![
+            incident(server, "cpu", 6, Some(8)),
+            incident("application-host:media", "ui", 2, Some(4)),
+            incident(server, "cpu", 1, Some(4)),
+            incident("server-other", "cpu", 2, Some(3)),
+            heat,
+            incident("application-host:media", "api", 3, Some(5)),
+            incident(server, "memory", 9, Some(10)),
+            incident("app-host:standalone", "standalone", 3, Some(6)),
+        ]);
+        assert_eq!(bundles.len(), 5);
+        assert_eq!(bundles[0].affected_checks, ["memory"]);
+        let host = &bundles[1];
+        assert_eq!(host.first_seen_at_ms, 1);
+        assert_eq!(host.recovered_at_ms, Some(8));
+        assert_eq!(host.affected_checks, ["cpu", "temperature"]);
+        assert_eq!(host.occurrences, 3);
+        assert_eq!(host.health, Health::Down);
+        assert_eq!(host.detail.as_deref(), Some("Too hot"));
+        assert_eq!(bundles[3].affected_checks, ["ui", "api"]);
+    }
+
+    #[test]
+    fn an_open_check_keeps_its_overlapping_bundle_out_of_recovered_history() {
+        let target = "server-host";
+        let bundles = bundle_overlaps(vec![
+            incident(target, "cpu", 2, Some(4)),
+            incident(target, "memory", 5, Some(8)),
+            incident(target, "temperature", 6, None),
+        ]);
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(bundles[0].check_id, "cpu");
+    }
 }

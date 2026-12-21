@@ -145,6 +145,9 @@ def inline_html(incidents, window):
     return (html.replace('data-mode="live"', 'data-mode="demo"')
             .replace('href="./assets/icon.svg"', f'href="data:image/svg+xml;base64,{favicon}"')
             .replace('<link rel="stylesheet" href="./assets/dashboard.css">', f'<style>\n{css}</style>')
+            .replace('<script defer src="./assets/qrcode.js"></script>',
+                     '<script>\n/* ' + (assets / "MIT-qrcode.txt").read_text(encoding="utf-8") + ' */\n'
+                     + (assets / "qrcode.js").read_text(encoding="utf-8") + '</script>')
             .replace('<script type="module" src="./assets/dashboard.js"></script>',
                      f'<script type="application/json" id="preview-snapshot">{snapshot}</script>\n'
                      f'  <script type="module">\n{js}</script>'))

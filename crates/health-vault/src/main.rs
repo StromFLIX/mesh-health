@@ -23,6 +23,8 @@ use subtle::ConstantTimeEq;
 const FRONTEND: &str = include_str!("../../../frontend/index.html");
 const STYLES: &str = include_str!("../../../frontend/assets/dashboard.css");
 const SCRIPT: &str = include_str!("../../../frontend/assets/dashboard.js");
+const QR_SCRIPT: &str = include_str!("../../../frontend/assets/qrcode.js");
+const QR_LICENSE: &str = include_str!("../../../frontend/assets/MIT-qrcode.txt");
 const FONT: &[u8] = include_bytes!("../../../frontend/assets/public-sans.woff2");
 const FONT_LICENSE: &str = include_str!("../../../frontend/assets/OFL-Public-Sans.txt");
 const ICON: &str = include_str!("../../../frontend/assets/icon.svg");
@@ -99,6 +101,14 @@ fn router(state: AppState, frontend: bool) -> Router {
             .route(
                 "/assets/dashboard.js",
                 get(|| async { asset("text/javascript; charset=utf-8", SCRIPT) }),
+            )
+            .route(
+                "/assets/qrcode.js",
+                get(|| async { asset("text/javascript; charset=utf-8", QR_SCRIPT) }),
+            )
+            .route(
+                "/assets/MIT-qrcode.txt",
+                get(|| async { asset("text/plain; charset=utf-8", QR_LICENSE) }),
             )
             .route(
                 "/assets/public-sans.woff2",

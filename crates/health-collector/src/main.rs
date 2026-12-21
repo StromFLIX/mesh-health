@@ -271,18 +271,22 @@ async fn sample_loop(
                 let sample = match measurement {
                     Ok(value) => {
                         if let Some(average) = &mut average {
-                            match average.observe(Instant::now(), value, kind == CheckKind::Cpu) {
-                                Some(mean) => {
-                                    let mut sample = check.limits.evaluate(mean, kind);
-                                    if let Some(detail) = &mut sample.detail {
-                                        *detail =
-                                            detail.replacen("Measured ", "Rolling average ", 1);
-                                    }
-                                    sample
+                            let (mean, complete) =
+                                average.observe(Instant::now(), value, kind == CheckKind::Cpu);
+                            if complete {
+                                let mut sample = check.limits.evaluate(mean, kind);
+                                if let Some(detail) = &mut sample.detail {
+                                    *detail = detail.replacen("Measured ", "Rolling average ", 1);
                                 }
-                                None => Sample::unavailable(
-                                    "Waiting for a full window of readings for the rolling average.",
-                                ),
+                                sample
+                            } else {
+                                Sample {
+                                    value: Some(mean),
+                                    warming_up: true,
+                                    ..Sample::unavailable(
+                                        "Partial average; alerts start after a full window.",
+                                    )
+                                }
                             }
                         } else {
                             check.limits.evaluate(value, kind)
@@ -343,10 +347,10 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                         let status = response.status();
                         let value = elapsed();
                         if unconfirmed_statuses.contains(&status.as_u16()) {
-                            Sample { health: Health::Unknown, value: None, http_status: Some(status.as_u16()),
+                            Sample { health: Health::Unknown, warming_up: false, value: None, http_status: Some(status.as_u16()),
                                 detail: Some(format!("Health endpoint returned HTTP {}, configured as unconfirmed.", status.as_u16())) }
                         } else if degraded_statuses.contains(&status.as_u16()) {
-                            Sample { health: Health::Degraded, value: Some(value), http_status: Some(status.as_u16()),
+                            Sample { health: Health::Degraded, warming_up: false, value: Some(value), http_status: Some(status.as_u16()),
                                 detail: Some(format!("Health endpoint returned HTTP {}, configured as degraded.", status.as_u16())) }
                         } else if expected_status.map_or_else(|| status.is_success(), |code| code == status.as_u16()) {
                             let mut sample = limits.evaluate(value, kind);
@@ -358,7 +362,7 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                             sample
                         } else {
                             let expectation = expected_status.map_or_else(|| "a 2xx response".into(), |code| format!("HTTP {code}"));
-                            Sample { health: Health::Down, value: Some(value), http_status: Some(status.as_u16()),
+                            Sample { health: Health::Down, warming_up: false, value: Some(value), http_status: Some(status.as_u16()),
                                 detail: Some(format!("Health endpoint returned HTTP {status_code}; expected {expectation}.", status_code = status.as_u16())) }
                         }
                     }
@@ -416,6 +420,7 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
 fn failed_probe(reason: &str) -> Sample {
     Sample {
         health: Health::Down,
+        warming_up: false,
         value: None,
         http_status: None,
         detail: Some(reason.into()),

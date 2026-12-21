@@ -9,7 +9,7 @@ struct Segment {
     value: f64,
 }
 
-/// Time-weighted trailing mean. A full, uninterrupted window is required.
+/// Time-weighted trailing mean, with a coverage flag for threshold evaluation.
 pub struct Average {
     window: Duration,
     max_gap: Duration,
@@ -32,14 +32,15 @@ impl Average {
         self.segments.clear();
     }
 
-    pub fn observe(&mut self, now: Instant, value: f64, interval_reading: bool) -> Option<f64> {
-        let previous = self.previous.replace((now, value));
-        let (start, previous_value) = previous?;
+    pub fn observe(&mut self, now: Instant, value: f64, interval_reading: bool) -> (f64, bool) {
+        let Some((start, previous_value)) = self.previous.replace((now, value)) else {
+            return (value, false);
+        };
         let elapsed = now.duration_since(start);
         if elapsed > self.max_gap {
             self.reset();
             self.previous = Some((now, value));
-            return None;
+            return (value, false);
         }
         if !elapsed.is_zero() {
             // CPU measures the interval ending at this reading; temperature is
@@ -55,14 +56,14 @@ impl Average {
                 value,
             });
         }
-        let cutoff = now.checked_sub(self.window)?;
+        let cutoff = now.checked_sub(self.window).unwrap_or(start);
         while self.segments.front().is_some_and(|s| s.end <= cutoff) {
             self.segments.pop_front();
         }
-        let first = self.segments.front()?;
-        if first.start > cutoff {
-            return None;
-        }
+        let Some(first) = self.segments.front() else {
+            return (value, false);
+        };
+        let covered = now.duration_since(first.start.max(cutoff));
         // Sum deltas from a nearby reference. This keeps a constant reading at
         // exactly the same value, even if samples came in at irregular times.
         let reference = first.value;
@@ -74,7 +75,10 @@ impl Average {
                 duration.as_secs_f64() * (segment.value - reference)
             })
             .sum();
-        Some(reference + integral / self.window.as_secs_f64())
+        (
+            reference + integral / covered.as_secs_f64(),
+            covered >= self.window,
+        )
     }
 }
 
@@ -93,27 +97,24 @@ mod tests {
             let mut average = Average::new(secs(1800), secs(60));
             for i in 0..30 {
                 let value = if i == 10 { 100.0 } else { 80.0 };
-                assert_eq!(average.observe(start + secs(i * 60), value, interval), None);
+                assert!(!average.observe(start + secs(i * 60), value, interval).1);
             }
-            let first = average.observe(start + secs(1800), 80.0, interval).unwrap();
+            let (first, complete) = average.observe(start + secs(1800), 80.0, interval);
+            assert!(complete);
             assert!((first - (80.0 + 20.0 / 30.0)).abs() < 1e-8);
             for i in 31..=60 {
-                average
-                    .observe(start + secs(i * 60), 96.0, interval)
-                    .unwrap();
+                average.observe(start + secs(i * 60), 96.0, interval);
             }
             assert_eq!(
                 average.observe(start + secs(3660), 96.0, interval),
-                Some(96.0)
+                (96.0, true)
             );
             for i in 62..=92 {
-                average
-                    .observe(start + secs(i * 60), 90.0, interval)
-                    .unwrap();
+                average.observe(start + secs(i * 60), 90.0, interval);
             }
             assert_eq!(
                 average.observe(start + secs(5580), 90.0, interval),
-                Some(90.0)
+                (90.0, true)
             );
         }
     }
@@ -122,10 +123,16 @@ mod tests {
     fn weights_irregular_samples_and_clips_at_window_edge() {
         let start = Instant::now();
         let mut average = Average::new(secs(12), secs(6));
-        average.observe(start, 80.0, false);
-        average.observe(start + secs(5), 100.0, false);
-        assert_eq!(average.observe(start + secs(17), 90.0, false), Some(100.0));
-        assert_eq!(average.observe(start + secs(23), 90.0, false), Some(95.0));
+        assert_eq!(average.observe(start, 80.0, false), (80.0, false));
+        assert_eq!(
+            average.observe(start + secs(5), 100.0, false),
+            (80.0, false)
+        );
+        assert_eq!(
+            average.observe(start + secs(17), 90.0, false),
+            (100.0, true)
+        );
+        assert_eq!(average.observe(start + secs(23), 90.0, false), (95.0, true));
     }
 
     #[test]
@@ -135,10 +142,22 @@ mod tests {
         for i in [0, 5, 10] {
             average.observe(start + secs(i), 100.0, true);
         }
-        assert_eq!(average.observe(start + secs(22), 100.0, true), None);
-        assert_eq!(average.observe(start + secs(27), 100.0, true), None);
-        assert_eq!(average.observe(start + secs(32), 100.0, true), Some(100.0));
+        assert_eq!(
+            average.observe(start + secs(22), 100.0, true),
+            (100.0, false)
+        );
+        assert_eq!(
+            average.observe(start + secs(27), 100.0, true),
+            (100.0, false)
+        );
+        assert_eq!(
+            average.observe(start + secs(32), 100.0, true),
+            (100.0, true)
+        );
         average.reset();
-        assert_eq!(average.observe(start + secs(37), 100.0, true), None);
+        assert_eq!(
+            average.observe(start + secs(37), 100.0, true),
+            (100.0, false)
+        );
     }
 }

@@ -154,6 +154,7 @@ impl Limits {
                 let direction = if above { "above" } else { "below" };
                 return Sample {
                     health: Health::Degraded,
+                    warming_up: false,
                     value: Some(value),
                     http_status: None,
                     detail: Some(format!(
@@ -166,6 +167,7 @@ impl Limits {
         }
         Sample {
             health: Health::Ok,
+            warming_up: false,
             value: Some(value),
             http_status: None,
             detail: None,
@@ -189,12 +191,15 @@ pub struct Sample {
     pub value: Option<f64>,
     pub http_status: Option<u16>,
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warming_up: bool,
 }
 
 impl Sample {
     pub fn unavailable(detail: impl Into<String>) -> Self {
         Self {
             health: Health::Unknown,
+            warming_up: false,
             value: None,
             http_status: None,
             detail: Some(detail.into()),
@@ -335,6 +340,11 @@ impl Observation {
                 .as_deref()
                 .is_none_or(|s| valid_text(s, 240)),
             "invalid sample detail"
+        );
+        ensure!(
+            !self.sample.warming_up
+                || (self.sample.health == Health::Unknown && self.sample.value.is_some()),
+            "warm-up requires an unconfirmed measurement"
         );
         ensure!(
             self.sample.health != Health::Ok || self.sample.value.is_some(),

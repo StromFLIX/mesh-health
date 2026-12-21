@@ -7,6 +7,7 @@
   <meta name="description" content="Read-only status of your Mesh Health fleet.">
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./assets/dashboard.css">
+  <script defer src="./assets/qrcode.js"></script>
   <script type="module" src="./assets/dashboard.js"></script>
   <title>Fleet status · Mesh Health</title>
 </head>
@@ -28,6 +29,10 @@
           <h2 id="verdict-title">Checking status…</h2>
           <p id="verdict-detail">Waiting for the vault.</p>
           <p class="coverage" id="coverage" hidden></p>
+          <div class="investigate" id="investigate" hidden>
+            <p id="investigate-heading">Scan or click to investigate</p>
+            <ul id="investigate-links" aria-labelledby="investigate-heading"></ul>
+          </div>
         </div>
         <span class="sr-only" id="announcement" role="status"></span>
       </div>
