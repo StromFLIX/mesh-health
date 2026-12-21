@@ -99,7 +99,7 @@ pub fn migrate(conn: &mut Connection, now: u64) -> Result<()> {
         "INSERT INTO app_buckets (step_ms, collector_id, check_id, start_ms, severity)
          SELECT ?1, r.collector_id, s.check_id, s.sampled_at_ms / ?1 * ?1,
                 MAX(CASE json_extract(s.sample_json, '$.health')
-                    WHEN 'ok' THEN 0 WHEN 'degraded' THEN 2 WHEN 'down' THEN 2 ELSE 1 END)
+                    WHEN 'ok' THEN 0 WHEN 'degraded' THEN 2 WHEN 'down' THEN 3 ELSE 1 END)
          FROM latest_reports AS r
          CROSS JOIN json_each(r.checks_json) AS c
          CROSS JOIN samples AS s
@@ -141,6 +141,7 @@ impl<'tx> Writer<'tx> {
             Health::Ok => 0,
             Health::Unknown => 1,
             Health::Degraded => 2,
+            Health::Down => 3,
         };
         for step in STEPS {
             if at >= cutoff(now, step) {
@@ -174,10 +175,9 @@ impl<'db> Reader<'db> {
         while let Some(row) = rows.next()? {
             let start: u64 = row.get(0)?;
             let severity: usize = row.get(1)?;
-            // Severity 3 may remain in buckets written before the states merged.
-            series[((start - first) / step) as usize] = b"o?ww"[severity];
+            series[((start - first) / step) as usize] = b"o?wx"[severity];
         }
-        // ASCII: operational, unconfirmed, degraded, or no data (.).
+        // ASCII: operational, unconfirmed, degraded, down, or no data (.).
         Ok(String::from_utf8(series).expect("timeline codes are ASCII"))
     }
 }
@@ -243,7 +243,7 @@ mod tests {
         let year = Window::parse("52w").unwrap();
         {
             let mut reader = Reader::new(&db, day.range(now + 1)).unwrap();
-            assert!(reader.series("node", "api").unwrap().ends_with("o.wo"));
+            assert!(reader.series("node", "api").unwrap().ends_with("o.xo"));
             assert!(
                 reader
                     .series("node", "cpu")
@@ -265,7 +265,7 @@ mod tests {
         db.execute("DELETE FROM samples", []).unwrap();
         assert!(prune(&mut db, now + 21 * DAY).unwrap() > 0);
         let mut reader = Reader::new(&db, year.range(now + 21 * DAY)).unwrap();
-        assert!(reader.series("node", "api").unwrap().contains('w'));
+        assert!(reader.series("node", "api").unwrap().contains('x'));
         drop(reader);
         let short_count: usize = db
             .query_row(

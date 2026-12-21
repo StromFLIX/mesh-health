@@ -312,13 +312,13 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
                             let mut sample = limits.evaluate(value, kind);
                             sample.http_status = Some(status.as_u16());
                             if status == StatusCode::UNAUTHORIZED && !response.headers().contains_key(header::WWW_AUTHENTICATE) {
-                                sample.health = Health::Degraded;
+                                sample.health = Health::Down;
                                 sample.detail = Some("Protected endpoint did not send an authentication challenge.".into());
                             }
                             sample
                         } else {
                             let expectation = expected_status.map_or_else(|| "a 2xx response".into(), |code| format!("HTTP {code}"));
-                            Sample { health: Health::Degraded, value: Some(value), http_status: Some(status.as_u16()),
+                            Sample { health: Health::Down, value: Some(value), http_status: Some(status.as_u16()),
                                 detail: Some(format!("Health endpoint returned HTTP {status_code}; expected {expectation}.", status_code = status.as_u16())) }
                         }
                     }
@@ -375,7 +375,7 @@ async fn network(client: &Client, probe: &Probe, timeout: Duration, limits: Limi
 
 fn failed_probe(reason: &str) -> Sample {
     Sample {
-        health: Health::Degraded,
+        health: Health::Down,
         value: None,
         http_status: None,
         detail: Some(reason.into()),

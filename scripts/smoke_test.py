@@ -344,9 +344,10 @@ def main():
                 if any(issue["scope"] == "application" and "503" in issue["detail"] for issue in current["issues"]):
                     return current
 
-            stopped = wait_for("application HTTP 503 to report as degraded", failed_app)
-            assert stopped["health"] == "degraded"
-            assert all(issue["health"] == "degraded" for issue in stopped["issues"])
+            stopped = wait_for("application HTTP 503 to report as down", failed_app)
+            assert stopped["health"] == "down"
+            assert [issue["health"] for issue in stopped["issues"]] == ["down", "degraded"]
+            assert "x" in app_history(stopped)
             with Probes.lock:
                 Probes.status = 424
             temp.write_text("61000\n")
@@ -361,11 +362,13 @@ def main():
             with Probes.lock:
                 Probes.status = 200
             recovered = wait_for("recovery to All good", lambda: state("ok"))
-            assert "w" in app_history(recovered)
+            assert "x" in app_history(recovered)
             saved_incidents = incidents()["incidents"]
             assert len(saved_incidents) == 2
             past = next(i for i in saved_incidents if i["check_id"] == "test-app")
-            assert past["title"] == "Test node · Test service · API" and "429" in past["detail"]
+            assert past["title"] == "Test node · Test service · API" and "503" in past["detail"]
+            assert past["health"] == "down"
+            assert next(i for i in saved_incidents if i["check_id"] == "temperature")["health"] == "degraded"
             observed = {row["sampled_at_ms"]: row["sample"]["health"] for row in history("test-app")}
             assert observed[past["first_seen_at_ms"]] == "degraded"
             assert observed[past["recovered_at_ms"]] == "ok"
@@ -387,7 +390,7 @@ def main():
             after_restart = wait_for("collector reporting after restart", lambda: state("ok"))
             assert after_restart["app_history"]["window"] == "52w"
             assert after_restart["app_history"]["bucket_ms"] == 7 * 24 * 3_600_000
-            assert "w" in app_history(after_restart)
+            assert "x" in app_history(after_restart)
             assert incidents()["incidents"] == saved_incidents
             saved = wait_for("queued measurements made while the vault was down", lambda: [
                 sample for sample in history("test-app") if offline_since + 350 < sample["sampled_at_ms"] < back_at - 350

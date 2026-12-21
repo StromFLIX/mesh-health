@@ -70,9 +70,8 @@ pub fn valid_text(text: &str, max_bytes: usize) -> bool {
 pub enum Health {
     Ok,
     Unknown,
-    // Old collectors and SQLite samples may still send "down".
-    #[serde(alias = "down")]
     Degraded,
+    Down,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,8 +369,18 @@ mod tests {
             limits.evaluate(98.0, CheckKind::Temperature).health,
             Health::Degraded
         );
-        let legacy = serde::de::value::StrDeserializer::<serde::de::value::Error>::new("down");
-        assert_eq!(Health::deserialize(legacy).unwrap(), Health::Degraded);
+    }
+
+    #[test]
+    fn down_deserializes_and_outranks_other_states() {
+        let down = serde::de::value::StrDeserializer::<serde::de::value::Error>::new("down");
+        assert_eq!(Health::deserialize(down).unwrap(), Health::Down);
+        assert_eq!(
+            [Health::Down, Health::Degraded, Health::Unknown, Health::Ok]
+                .into_iter()
+                .max(),
+            Some(Health::Down)
+        );
     }
 
     #[test]

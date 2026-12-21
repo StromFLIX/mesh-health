@@ -22,10 +22,10 @@ For additional hosts, use the separate vault and collector templates below, or a
 | Endpoint | Configuration and signal |
 | --- | --- |
 | `/temporal` | `TEMPORAL_ADDRESS`: calls the Temporal frontend gRPC health service. |
-| `/degiro-daily` | `TEMPORAL_NAMESPACE` and `TEMPORAL_SCHEDULE_ID`: checks Temporal for a successful completion in the last 25 hours. Both scheduled and manually triggered runs of this schedule count; still-running and failed runs do not. This is a rolling window, so a weekday-only schedule can turn degraded over the weekend. |
+| `/degiro-daily` | `TEMPORAL_NAMESPACE` and `TEMPORAL_SCHEDULE_ID`: checks Temporal for a successful completion in the last 25 hours. Both scheduled and manually triggered runs of this schedule count; still-running and failed runs do not. This is a rolling window, so a weekday-only schedule can go down over the weekend if there is no recent manual success. |
 | `/pullup` | `COOLIFY_URL`, `PULLUP_UUID`, and `COOLIFY_READ_TOKEN`: uses the application status from the Coolify API, not just HTTP success. Create a dedicated token with only the `read` ability and set it as a runtime secret in Coolify. Use HTTPS or the internal `http://coolify:8080` origin. |
 
-Use a normal collector application check per endpoint with a timeout above the adapter's seven-second Temporal deadline, `expected_status = 200`, and `unconfirmed_statuses = [424]`. The adapter returns `424` for unavailable upstream evidence and `503` for a confirmed problem (or unreachable Temporal frontend). Replace existing placeholder checks by ID instead of adding duplicate IDs so their dashboard groups and history stay intact.
+Use a normal collector application check per endpoint with a timeout above the adapter's seven-second Temporal deadline, `expected_status = 200`, and `unconfirmed_statuses = [424]`. The adapter returns `424` for unavailable upstream evidence (unconfirmed) and `503` for a failed check (down), including an unreachable Temporal frontend. Replace existing placeholder checks by ID instead of adding duplicate IDs so their dashboard groups and history stay intact.
 
 ## 1. Prepare files and credentials for separate applications
 

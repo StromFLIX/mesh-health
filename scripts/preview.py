@@ -41,7 +41,7 @@ def app_history(apps, window):
         series = ["o"] * count
         # Sample past incidents are kept even when the application has recovered.
         incidents = {
-            "gitea": [(-34, "www"), (-10, "w")],
+            "gitea": [(-34, "xxx"), (-10, "w")],
             "registry": [(-24, "www")],
             "grafana": [(-19, "ww")],
             "paperless": [(-35, "wwwww")],
@@ -57,8 +57,8 @@ def app_history(apps, window):
             for index, mark in enumerate(marks, start):
                 if 0 <= index < count - 1:
                     series[index] = mark
-        if app["health"] == "degraded":
-            series[-3:] = list("www")
+        if app["health"] in ("down", "degraded"):
+            series[-3:] = list("xxx" if app["health"] == "down" else "www")
         app["history"] = "".join(series)
     return dict(window=window, first_bucket_at_ms=first, bucket_ms=step, bucket_count=count)
 
@@ -122,6 +122,7 @@ def sample_snapshot(incidents, window):
     ]
     incident_history = dict(window_days=7, incidents=[
         dict(server_id=server_id, check_id=check_id, title=f"{server_id} · {label}", detail=detail,
+             health="down" if check_id in ("home-assistant", "grafana") else "degraded",
              first_seen_at_ms=TIME - first * 60_000, recovered_at_ms=TIME - recovered * 60_000)
         for server_id, check_id, label, first, recovered, detail in past
     ])

@@ -1,6 +1,7 @@
 const states = {
   ok: { title: 'All good', text: 'All checks are within their configured limits.', label: 'Operational', icon: 'check' },
   degraded: { title: 'Degraded', text: 'One or more checks need attention.', label: 'Degraded', icon: 'warning' },
+  down: { title: 'Down', text: 'One or more checks failed.', label: 'Down', icon: 'down' },
   unknown: { title: 'Status unconfirmed', text: 'Some readings are missing or stale.', label: 'Unconfirmed', icon: 'unknown' },
 };
 
@@ -13,12 +14,14 @@ const icons = {
   check: 'M20 11v1a8 8 0 1 1-4.7-7.3M20 5l-8.7 8.7-3-3',
   warning: 'M10.3 4.7 3.1 17.4a1.6 1.6 0 0 0 1.4 2.4h15a1.6 1.6 0 0 0 1.4-2.4L13.7 4.7a2 2 0 0 0-3.4 0ZM12 9v4m0 3h.01',
   unknown: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Zm-2.4-11.3a2.45 2.45 0 1 1 3.8 2c-.9.55-1.4 1.1-1.4 1.9m0 3.25h.01',
+  down: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18ZM9 9l6 6m0-6-6 6',
   arrow: 'M4.5 12h14m-5-5 5 5-5 5',
   chevron: 'm9 6 6 6-6 6',
 };
 const buckets = {
   o: { label: 'Up', state: 'ok', marks: [[1, 16]] },
-  w: { label: 'Degraded', state: 'degraded', marks: [[1, 6], [11, 6]] },
+  w: { label: 'Degraded', state: 'degraded', marks: [[4, 10]] },
+  x: { label: 'Down', state: 'down', marks: [[1, 6], [11, 6]] },
   '?': { label: 'Unconfirmed', state: 'unknown', marks: [[12, 5]] },
   '.': { label: 'No samples', state: 'unknown', marks: [[12, 5]] },
 };
@@ -162,7 +165,8 @@ function incidentStamp(label, ms) {
 function incidentRow(incident) {
   const { server_id: server, check_id: check, first_seen_at_ms: first, recovered_at_ms: recovery } = incident;
   const item = element('li', 'incident');
-  item.dataset.state = 'degraded';
+  const state = incident.health === 'down' ? 'down' : 'degraded';
+  item.dataset.state = state;
   const title = element('h3');
   const target = $(appId(server, check)) ?? $(`server-${server}`);
   if (target) {
@@ -176,9 +180,11 @@ function incidentRow(incident) {
   const times = element('div', 'incident-meta');
   times.append(incidentStamp('First seen', first), incidentStamp('Recovered', recovery));
   const copy = element('div');
-  copy.append(title, times);
+  const heading = element('div', 'incident-label');
+  heading.append(title, element('span', 'incident-state', states[state].label));
+  copy.append(heading, times);
   if (incident.detail) copy.append(element('p', 'incident-description', incident.detail));
-  item.append(icon('warning', 'issue-icon'), copy);
+  item.append(icon(states[state].icon, 'issue-icon'), copy);
   return item;
 }
 
@@ -241,7 +247,7 @@ function metric(check) {
   cell.dataset.state = state;
   const reading = element('dd', null, formatValue(check));
   if (state !== 'ok') {
-    const label = state === 'degraded' ? 'Degraded' : 'Unavailable';
+    const label = states[state].label;
     reading.append(icon(states[state].icon), element('span', 'sr-only', label));
   }
   cell.append(element('dt', null, check.label), reading);
@@ -261,7 +267,7 @@ function createApp(server, check) {
 
 function renderApp(view, check, range, now) {
   const state = stateOf(check.health);
-  const showCode = state === 'degraded' && Number.isInteger(check.http_status)
+  const showCode = (state === 'degraded' || state === 'down') && Number.isInteger(check.http_status)
     && (check.http_status < 200 || check.http_status >= 300);
   const measurement = showCode ? `HTTP ${check.http_status}` : Number.isFinite(check.value) ? formatValue(check) : '';
   const label = state === 'ok' ? 'Up' : states[state].label;
@@ -290,7 +296,7 @@ function historyRange(raw) {
 
 function loadTimeline(node, check, range, now) {
   const history = check.history;
-  if (!range || typeof history !== 'string' || history.length !== range.count || /[^ow?.]/.test(history)) {
+  if (!range || typeof history !== 'string' || history.length !== range.count || /[^owx?.]/.test(history)) {
     if (selection?.node === node) dismissHistory();
     if (charts.has(node) || !node.firstChild) {
       charts.delete(node);
@@ -330,7 +336,7 @@ function loadTimeline(node, check, range, now) {
   }
 
   if (chart.history !== history) {
-    const shapes = { o: [], w: [], '.': [] };
+    const shapes = { o: [], w: [], x: [], '.': [] };
     [...history].forEach((code, i) => {
       for (const [y, height] of buckets[code].marks) {
         shapes[code === '?' ? '.' : code].push(`M${i * 10 + 1} ${y}h8v${height}h-8z`);
@@ -573,7 +579,8 @@ function renderCard(view, server, range, now) {
     if (!group) view.groupViews.set(id, group = createGroup(server.id, id));
     syncText(group.title, name);
     syncText(group.count, `${checks.length} ${checks.length === 1 ? 'check' : 'checks'}`);
-    const health = checks.some(check => check.health === 'degraded') ? 'degraded'
+    const health = checks.some(check => check.health === 'down') ? 'down'
+      : checks.some(check => check.health === 'degraded') ? 'degraded'
       : checks.every(check => check.health === 'ok') ? 'ok' : 'unknown';
     group.status.dataset.state = health;
     const healthy = health === 'ok';
