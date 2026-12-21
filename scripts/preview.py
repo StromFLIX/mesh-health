@@ -123,6 +123,7 @@ def sample_snapshot(incidents, window):
     incident_history = dict(window_days=7, incidents=[
         dict(server_id=server_id, check_id=check_id, title=f"{server_id} · {label}", detail=detail,
              health="down" if check_id in ("home-assistant", "grafana") else "degraded",
+             occurrences=3 if check_id == "paperless" else 1,
              first_seen_at_ms=TIME - first * 60_000, recovered_at_ms=TIME - recovered * 60_000)
         for server_id, check_id, label, first, recovered, detail in past
     ])

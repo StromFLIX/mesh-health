@@ -182,6 +182,9 @@ function incidentRow(incident) {
   const copy = element('div');
   const heading = element('div', 'incident-label');
   heading.append(title, element('span', 'incident-state', states[state].label));
+  if (Number.isSafeInteger(incident.occurrences) && incident.occurrences > 1) {
+    heading.append(element('span', 'incident-occurrences', `${incident.occurrences} occurrences`));
+  }
   copy.append(heading, times);
   if (incident.detail) copy.append(element('p', 'incident-description', incident.detail));
   item.append(icon(states[state].icon, 'issue-icon'), copy);

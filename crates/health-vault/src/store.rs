@@ -422,41 +422,58 @@ mod tests {
             stale_after_seconds: 45,
         };
         let rows = [
-            (100, Health::Ok),
-            (200, Health::Degraded),
-            (250, Health::Unknown),
-            (300, Health::Degraded),
-            (400, Health::Ok),
-            (450, Health::Ok),
-            (500, Health::Degraded),
-            (600, Health::Ok),
-            (700, Health::Degraded),
+            (10_000, Health::Ok),
+            (20_000, Health::Degraded),
+            (25_000, Health::Unknown),
+            (30_000, Health::Degraded),
+            (40_000, Health::Ok),
+            (45_000, Health::Ok),
+            (50_000, Health::Down),
+            (60_000, Health::Ok),
+            (360_000, Health::Degraded), // exactly five minutes: same bundle
+            (370_000, Health::Ok),
+            (670_001, Health::Degraded), // more than five minutes: separate
+            (680_000, Health::Ok),
+            (990_000, Health::Degraded),
+            (995_000, Health::Ok),
+            (1_000_000, Health::Degraded), // reopened and still unresolved
+            (1_005_000, Health::Unknown),
         ];
+        let now = 1_010_000;
         // Arrival order is not the same as occurrence order.
         for (i, (at, health)) in rows.into_iter().rev().enumerate() {
-            let mut report = payload(1000 - at);
+            let mut report = payload(now - at);
             let observation = report.checks[0].observation.as_mut().unwrap();
             observation.sample_id = i.to_string();
             observation.sample.health = health;
             observation.sample.detail = Some(format!("Reading at {at}"));
             report.history[0].observation = observation.clone();
-            db.record("host".into(), report, 1000, 1000).await.unwrap();
+            db.record("host".into(), report, now, now).await.unwrap();
         }
-        let found = db.incidents(vec![server.clone()], 0, 1000).await.unwrap();
+        let found = db.incidents(vec![server.clone()], 0, now).await.unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(
-            (found[0].first_seen_at_ms, found[0].recovered_at_ms),
-            (500, 600)
+            (
+                found[0].first_seen_at_ms,
+                found[0].recovered_at_ms,
+                found[0].occurrences
+            ),
+            (670_001, 680_000, 1)
         );
         assert_eq!(
-            (found[1].first_seen_at_ms, found[1].recovered_at_ms),
-            (200, 400)
+            (
+                found[1].first_seen_at_ms,
+                found[1].recovered_at_ms,
+                found[1].occurrences
+            ),
+            (20_000, 370_000, 3)
         );
         assert_eq!(found[1].title, "Home · CPU");
-        assert_eq!(found[1].detail.as_deref(), Some("Reading at 200"));
-        let bounded = db.incidents(vec![server], 260, 1000).await.unwrap();
-        assert_eq!(bounded[1].first_seen_at_ms, 300);
-        assert!(db.incidents(vec![], 0, 1000).await.unwrap().is_empty());
+        assert_eq!(found[1].health, Health::Down);
+        assert_eq!(found[1].detail.as_deref(), Some("Reading at 50000"));
+        let bounded = db.incidents(vec![server], 26_000, now).await.unwrap();
+        assert_eq!(bounded[1].first_seen_at_ms, 30_000);
+        assert!(db.incidents(vec![], 0, now).await.unwrap().is_empty());
     }
 
     #[tokio::test]

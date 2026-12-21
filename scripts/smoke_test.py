@@ -367,12 +367,24 @@ def main():
                 Probes.status = 200
             recovered = wait_for("recovery to All good", lambda: state("ok"))
             assert "x" in app_history(recovered)
+            first_recovery = next(i for i in incidents()["incidents"] if i["check_id"] == "test-app")
+            assert first_recovery["occurrences"] == 1
+            with Probes.lock:
+                Probes.status = 429
+            wait_for("repeat degradation", lambda: state("degraded"))
+            assert not any(i["check_id"] == "test-app" for i in incidents()["incidents"])
+            with Probes.lock:
+                Probes.status = 200
+            wait_for("recovery from repeat degradation", lambda: state("ok"))
             saved_incidents = incidents()["incidents"]
             assert len(saved_incidents) == 2
             past = next(i for i in saved_incidents if i["check_id"] == "test-app")
             assert past["title"] == "Test node · Test service · API" and "503" in past["detail"]
-            assert past["health"] == "down"
-            assert next(i for i in saved_incidents if i["check_id"] == "temperature")["health"] == "degraded"
+            assert past["health"] == "down" and past["occurrences"] == 2
+            assert past["first_seen_at_ms"] == first_recovery["first_seen_at_ms"]
+            assert past["recovered_at_ms"] > first_recovery["recovered_at_ms"]
+            temp_incident = next(i for i in saved_incidents if i["check_id"] == "temperature")
+            assert temp_incident["health"] == "degraded" and temp_incident["occurrences"] == 1
             observed = {row["sampled_at_ms"]: row["sample"]["health"] for row in history("test-app")}
             assert observed[past["first_seen_at_ms"]] == "degraded"
             assert observed[past["recovered_at_ms"]] == "ok"
