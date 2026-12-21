@@ -9,44 +9,35 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from temporalio.api.enums.v1 import WorkflowExecutionStatus as Status
-from temporalio.api.workflowservice.v1 import (
-    DescribeScheduleRequest,
-    DescribeWorkflowExecutionRequest,
-    ListScheduleMatchingTimesRequest,
-)
+from temporalio.api.workflowservice.v1 import ListWorkflowExecutionsRequest
 from temporalio.client import Client
-from temporalio.service import RPCError, RPCStatusCode
+from temporalio.service import RPCError
 
 UP, UNKNOWN, DOWN = 200, 424, 503
 UTC = timezone.utc
-RUN_GRACE = timedelta(hours=1)
+SUCCESS_WINDOW = timedelta(hours=25)
 RPC_TIMEOUT = timedelta(seconds=2)
 
 
-def result_for_slot(due, now, status, closed=None):
-    if status == Status.WORKFLOW_EXECUTION_STATUS_COMPLETED:
-        if closed is not None and closed > due + RUN_GRACE:
-            return DOWN, "Scheduled run finished after its one-hour deadline."
-        return UP, "Scheduled run completed."
-    if status in (
-        Status.WORKFLOW_EXECUTION_STATUS_FAILED,
-        Status.WORKFLOW_EXECUTION_STATUS_CANCELED,
-        Status.WORKFLOW_EXECUTION_STATUS_TERMINATED,
-        Status.WORKFLOW_EXECUTION_STATUS_TIMED_OUT,
-    ):
-        return DOWN, "Scheduled run did not complete successfully."
-    if now >= due + RUN_GRACE:
-        return DOWN, "No successful scheduled run within the one-hour deadline."
-    return UNKNOWN, "Scheduled run is not yet due to finish."
-
-
-def schedule_actions_by_time(actions):
-    return {
-        a.schedule_time.ToDatetime(tzinfo=UTC): a.start_workflow_result
-        for a in actions
-        if a.HasField("schedule_time") and a.start_workflow_result.run_id
-    }
+async def recent_schedule_success(workflow, namespace, schedule_id, now):
+    if not re.fullmatch(r"[a-zA-Z0-9._-]+", schedule_id):
+        return UNKNOWN, "Temporal schedule ID is invalid."
+    cutoff = (now - SUCCESS_WINDOW).isoformat()
+    # Trigger-now actions share TemporalScheduledById with calendar actions.
+    # Filter by close time rather than start time, and ignore other schedules.
+    request = ListWorkflowExecutionsRequest(
+        namespace=namespace,
+        page_size=1,
+        query=(f"TemporalScheduledById = '{schedule_id}' AND ExecutionStatus = 'Completed' "
+               f"AND CloseTime >= '{cutoff}' AND CloseTime <= '{now.isoformat()}'"),
+    )
+    while True:
+        result = await workflow.list_workflow_executions(request, timeout=RPC_TIMEOUT)
+        if result.executions:
+            return UP, "A run completed successfully in the last 25 hours."
+        if not result.next_page_token:
+            return DOWN, "No successful run in the last 25 hours."
+        request.next_page_token = result.next_page_token
 
 
 async def temporal_check(schedule=False):
@@ -57,47 +48,8 @@ async def temporal_check(schedule=False):
         healthy = await client.service_client.check_health(timeout=RPC_TIMEOUT)
         return (UP, "Temporal frontend is serving.") if healthy else (DOWN, "Temporal frontend is not serving.")
 
-    workflow = client.workflow_service
     schedule_id = os.environ.get("TEMPORAL_SCHEDULE_ID", "degiro-daily")
-    try:
-        d = await workflow.describe_schedule(
-            DescribeScheduleRequest(namespace=namespace, schedule_id=schedule_id), timeout=RPC_TIMEOUT
-        )
-    except RPCError as error:
-        if error.status == RPCStatusCode.NOT_FOUND:
-            return DOWN, "Temporal schedule is missing."
-        raise
-    if d.schedule.state.paused or d.info.invalid_schedule_error:
-        return DOWN, "Temporal schedule is paused or invalid."
-    now = datetime.now(UTC)
-    beginning = max(now - timedelta(days=14), d.info.create_time.ToDatetime(tzinfo=UTC))
-    if beginning >= now:
-        return UNKNOWN, "Waiting for the first scheduled run."
-    request = ListScheduleMatchingTimesRequest(namespace=namespace, schedule_id=schedule_id)
-    request.start_time.FromDatetime(beginning)
-    request.end_time.FromDatetime(now)
-    times = await workflow.list_schedule_matching_times(request, timeout=RPC_TIMEOUT)
-    due_times = [item.ToDatetime(tzinfo=UTC) for item in times.start_time]
-    if not due_times:
-        return UNKNOWN, "Waiting for the first scheduled run."
-
-    # Temporal returns exact calendar times including its deterministic jitter.
-    # Trigger-now actions also appear in recent_actions, but do not match a due time.
-    runs = schedule_actions_by_time(d.info.recent_actions)
-    due = max(due_times)
-    execution = runs.get(due)
-    if execution is None and d.info.recent_actions:
-        recent = [item.schedule_time.ToDatetime(tzinfo=UTC) for item in d.info.recent_actions]
-        if len(recent) >= 10 and due < min(recent):
-            return UNKNOWN, "Scheduled run is outside Temporal's recent-action history."
-    if execution is None:
-        return result_for_slot(due, now, None)
-    description = await workflow.describe_workflow_execution(
-        DescribeWorkflowExecutionRequest(namespace=namespace, execution=execution), timeout=RPC_TIMEOUT
-    )
-    info = description.workflow_execution_info
-    closed = info.close_time.ToDatetime(tzinfo=UTC) if info.HasField("close_time") else None
-    return result_for_slot(due, now, info.status, closed)
+    return await recent_schedule_success(client.workflow_service, namespace, schedule_id, datetime.now(UTC))
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -144,7 +96,7 @@ def evaluate(path):
         print(f"{path} upstream failure: {type(error).__name__}", flush=True)
         if path == "/temporal":
             return DOWN, "Could not confirm Temporal readiness."
-        return UNKNOWN, "Could not read the schedule or workflow status from Temporal."
+        return UNKNOWN, "Could not read recent workflow completions from Temporal."
 
 
 class Handler(BaseHTTPRequestHandler):
