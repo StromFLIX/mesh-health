@@ -1,4 +1,4 @@
-use crate::timeline;
+use crate::{config::Server, incidents, timeline};
 use anyhow::{Context, Result};
 use mesh_health_core::{ApplicationGroup, CheckKind, Observation, Report, Sample, unix_ms};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -71,6 +71,7 @@ impl Db {
              CREATE INDEX IF NOT EXISTS samples_by_time ON samples (sampled_at_ms);"
         )?;
         timeline::migrate(&mut conn, unix_ms())?;
+        incidents::migrate(&conn)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(conn)),
             requests: Arc::new(Semaphore::new(24)),
@@ -275,6 +276,40 @@ impl Db {
         .await
     }
 
+    pub async fn incidents(
+        &self,
+        servers: Vec<Server>,
+        since: u64,
+        now: u64,
+    ) -> Result<Vec<incidents::Incident>> {
+        self.call(move |conn| {
+            let mut statement = conn
+                .prepare_cached("SELECT checks_json FROM latest_reports WHERE collector_id = ?1")?;
+            let mut reader = incidents::Reader::new(conn)?;
+            let mut results = Vec::new();
+            for server in servers {
+                let json: Option<String> = statement
+                    .query_row([&server.id], |row| row.get(0))
+                    .optional()?;
+                if let Some(json) = json {
+                    let checks: Vec<LatestCheck> = serde_json::from_str(&json)?;
+                    for check in &checks {
+                        reader.for_check(
+                            &server.id,
+                            &server.name,
+                            check,
+                            since,
+                            now,
+                            &mut results,
+                        )?;
+                    }
+                }
+            }
+            Ok(results)
+        })
+        .await
+    }
+
     pub async fn prune_timeline(&self, now: u64) -> Result<usize> {
         self.call(move |conn| timeline::prune(conn, now)).await
     }
@@ -375,6 +410,53 @@ mod tests {
         let check = &latest["host"].checks[0];
         assert!(check.history.as_deref().unwrap().ends_with(".o."));
         assert_eq!(check.application.as_ref().unwrap().name, "Renamed example");
+    }
+
+    #[tokio::test]
+    async fn incidents_use_retained_observations_and_require_a_recovery() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let server = Server {
+            id: "host".into(),
+            name: "Home".into(),
+            location: None,
+            stale_after_seconds: 45,
+        };
+        let rows = [
+            (100, Health::Ok),
+            (200, Health::Degraded),
+            (250, Health::Unknown),
+            (300, Health::Degraded),
+            (400, Health::Ok),
+            (450, Health::Ok),
+            (500, Health::Degraded),
+            (600, Health::Ok),
+            (700, Health::Degraded),
+        ];
+        // Arrival order is not the same as occurrence order.
+        for (i, (at, health)) in rows.into_iter().rev().enumerate() {
+            let mut report = payload(1000 - at);
+            let observation = report.checks[0].observation.as_mut().unwrap();
+            observation.sample_id = i.to_string();
+            observation.sample.health = health;
+            observation.sample.detail = Some(format!("Reading at {at}"));
+            report.history[0].observation = observation.clone();
+            db.record("host".into(), report, 1000, 1000).await.unwrap();
+        }
+        let found = db.incidents(vec![server.clone()], 0, 1000).await.unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            (found[0].first_seen_at_ms, found[0].recovered_at_ms),
+            (500, 600)
+        );
+        assert_eq!(
+            (found[1].first_seen_at_ms, found[1].recovered_at_ms),
+            (200, 400)
+        );
+        assert_eq!(found[1].title, "Home · CPU");
+        assert_eq!(found[1].detail.as_deref(), Some("Reading at 200"));
+        let bounded = db.incidents(vec![server], 260, 1000).await.unwrap();
+        assert_eq!(bounded[1].first_seen_at_ms, 300);
+        assert!(db.incidents(vec![], 0, 1000).await.unwrap().is_empty());
     }
 
     #[tokio::test]

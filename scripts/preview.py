@@ -114,8 +114,19 @@ def sample_snapshot(incidents, window):
         for s in servers for c in s["checks"] if c["health"] != "ok"
     ]
     history = app_history((c for s in servers for c in s["checks"] if c["kind"] == "application"), window)
+    past = [
+        ("edge-pi", "home-assistant", "Home Assistant", 379, 374, "Health endpoint returned HTTP 503."),
+        ("archive-nas", "paperless", "Paperless", 876, 865, "Response time exceeded the configured limit."),
+        ("forge-01", "grafana", "Observability · Grafana", 1611, 1607, "Health endpoint timed out."),
+        ("forge-01", "temperature", "Temperature", 2588, 2581, "Temperature exceeded 90°C."),
+    ]
+    incident_history = dict(window_days=7, incidents=[
+        dict(server_id=server_id, check_id=check_id, title=f"{server_id} · {label}", detail=detail,
+             first_seen_at_ms=TIME - first * 60_000, recovered_at_ms=TIME - recovered * 60_000)
+        for server_id, check_id, label, first, recovered, detail in past
+    ])
     return dict(generated_at_ms=TIME, health="degraded" if issues else "ok", servers=servers,
-                issues=issues, app_history=history)
+                issues=issues, app_history=history, incident_history=incident_history)
 
 
 def inline_html(incidents, window):

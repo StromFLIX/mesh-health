@@ -1,4 +1,5 @@
 mod config;
+mod incidents;
 mod status;
 mod store;
 mod timeline;
@@ -83,6 +84,7 @@ async fn main() -> Result<()> {
 fn router(state: AppState, frontend: bool) -> Router {
     let mut read = Router::new()
         .route("/api/v1/status", get(snapshot))
+        .route("/api/v1/incidents", get(past_incidents))
         .route("/api/v1/history/{collector}/{check}", get(history));
     if frontend {
         read = read
@@ -228,6 +230,29 @@ async fn snapshot(State(state): State<AppState>) -> Response {
                 window: state.dashboard_history_window.label.clone(),
                 range,
             },
+        })
+        .into_response(),
+        Err(error) => database_error(error),
+    }
+}
+
+#[derive(Serialize)]
+struct IncidentResponse {
+    window_days: u64,
+    incidents: Vec<incidents::Incident>,
+}
+
+async fn past_incidents(State(state): State<AppState>) -> Response {
+    let now = unix_ms();
+    let window = incidents::WINDOW_MS.min(state.retention_ms);
+    match state
+        .db
+        .incidents(state.servers.clone(), now.saturating_sub(window), now)
+        .await
+    {
+        Ok(incidents) => Json(IncidentResponse {
+            window_days: window / 86_400_000,
+            incidents,
         })
         .into_response(),
         Err(error) => database_error(error),

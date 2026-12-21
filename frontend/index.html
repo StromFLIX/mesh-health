@@ -37,6 +37,15 @@
           <span class="issue-count" id="issue-count" hidden></span>
         </div>
         <div id="issues-body"><p class="issue-empty">Waiting for the first update.</p></div>
+        <section class="past-incidents" aria-labelledby="incidents-heading">
+          <div class="incidents-heading">
+            <h2 id="incidents-heading" tabindex="-1">Past incidents</h2>
+            <span id="incidents-window"></span>
+          </div>
+          <p class="issue-empty" id="incidents-note">Loading recorded incidents…</p>
+          <ol class="incident-list" id="incident-list" hidden></ol>
+          <button type="button" class="incident-more" id="incident-more" aria-expanded="false" aria-controls="incident-list" hidden></button>
+        </section>
       </section>
     </section>
 

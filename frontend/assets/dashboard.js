@@ -40,7 +40,12 @@ const cards = new Map();
 const charts = new WeakMap();
 let refreshSeconds = 5;
 let shownIssues;
+let shownIncidents;
 let selection;
+const incidentTime = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  second: '2-digit', timeZone: 'UTC', hourCycle: 'h23',
+});
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -142,6 +147,91 @@ function renderIssues(issues, health, empty) {
       $('issues-heading').tabIndex = -1;
       $('issues-heading').focus({ preventScroll: true });
     }
+  }
+}
+
+function incidentStamp(label, ms) {
+  const date = new Date(ms);
+  const time = element('time', null, incidentTime.format(date));
+  time.dateTime = date.toISOString();
+  const wrap = element('span');
+  wrap.append(`${label} `, time);
+  return wrap;
+}
+
+function incidentRow(incident) {
+  const { server_id: server, check_id: check, first_seen_at_ms: first, recovered_at_ms: recovery } = incident;
+  const item = element('li', 'incident');
+  item.dataset.state = 'degraded';
+  const title = element('h3');
+  const target = $(appId(server, check)) ?? $(`server-${server}`);
+  if (target) {
+    const link = element('a', 'incident-detail-link', incident.title);
+    link.href = `#${target.id}`;
+    link.dataset.incident = JSON.stringify([server, check, recovery]);
+    title.append(link);
+  } else {
+    title.textContent = incident.title;
+  }
+  const times = element('div', 'incident-meta');
+  times.append(incidentStamp('First seen', first), incidentStamp('Recovered', recovery));
+  const copy = element('div');
+  copy.append(title, times);
+  if (incident.detail) copy.append(element('p', 'incident-description', incident.detail));
+  item.append(icon('warning', 'issue-icon'), copy);
+  return item;
+}
+
+function setIncidentExpansion(expanded) {
+  const rows = [...$('incident-list').children];
+  const more = $('incident-more');
+  rows.forEach((row, i) => { row.hidden = i > 1 && !expanded; });
+  more.hidden = rows.length <= 2;
+  more.setAttribute('aria-expanded', String(expanded && !more.hidden));
+  if (!more.hidden) {
+    const older = rows.length - 2;
+    more.replaceChildren(expanded ? 'Show fewer incidents' : `Show ${older} older ${older === 1 ? 'incident' : 'incidents'}`, icon('chevron'));
+  }
+}
+
+function renderIncidents(history) {
+  const list = $('incident-list');
+  const more = $('incident-more');
+  const incidents = history?.incidents ?? [];
+  const key = JSON.stringify([history, incidents.map(({ server_id: server, check_id: check }) =>
+    Boolean($(appId(server, check))) ? 'app' : Boolean($(`server-${server}`)) ? 'server' : null)]);
+  if (shownIncidents === key) return;
+  shownIncidents = key;
+  const focused = document.activeElement;
+  const focusInSection = list.contains(focused) || focused === more;
+  const focusedKey = focused.dataset.incident;
+  $('incidents-window').textContent = history
+    ? `Last ${history.window_days} ${history.window_days === 1 ? 'day' : 'days'} · UTC` : '';
+  $('incidents-note').hidden = incidents.length > 0;
+  $('incidents-note').textContent = history ? 'No recovered incidents recorded in this window.' : 'Incident history is unavailable.';
+  list.hidden = incidents.length === 0;
+  list.replaceChildren(...incidents.map(incidentRow));
+  setIncidentExpansion(more.getAttribute('aria-expanded') === 'true');
+  if (focusInSection) {
+    const replacement = [...list.querySelectorAll('a')].find(a => a.dataset.incident === focusedKey && !a.closest('[hidden]'));
+    (replacement ?? (more.hidden ? $('incidents-heading') : more)).focus({ preventScroll: true });
+  }
+}
+
+async function pollIncidents() {
+  try {
+    const response = await fetch(new URL('../api/v1/incidents', import.meta.url), {
+      cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(4500),
+    });
+    if (!response.ok) throw new Error('Incident history request failed');
+    const history = await response.json();
+    if (!Number.isInteger(history.window_days) || !Array.isArray(history.incidents)) throw new Error('Invalid incident history');
+    renderIncidents(history);
+  } catch {
+    renderIncidents(null);
+  } finally {
+    // Incident history does not need to be rebuilt on every fleet refresh.
+    setTimeout(pollIncidents, 60_000);
   }
 }
 
@@ -597,8 +687,11 @@ async function poll() {
 $('state-symbol').append(icon('unknown'));
 $('state-symbol').dataset.icon = 'unknown';
 bindHistory();
+$('incident-more').addEventListener('click', event => setIncidentExpansion(event.currentTarget.getAttribute('aria-expanded') !== 'true'));
 if (demo) {
-  render(JSON.parse($('preview-snapshot').textContent));
+  const data = JSON.parse($('preview-snapshot').textContent);
+  render(data);
+  renderIncidents(data.incident_history);
 } else {
-  poll();
+  poll().then(pollIncidents);
 }

@@ -138,6 +138,7 @@ listen = "127.0.0.1:{vault_port}"
 database = {json.dumps(str(root / "vault.sqlite3"))}
 dashboard_enabled = true
 dashboard_refresh_seconds = 2
+retention_days = 2
 read_user = "observer"
 read_token_env = "MESH_TEST_READER"
 [[collectors]]
@@ -266,6 +267,11 @@ def main():
             assert status == 200, f"history endpoint returned HTTP {status}"
             return json.loads(body)
 
+        def incidents():
+            status, _, body = request(origin, "/api/v1/incidents", credential)
+            assert status == 200
+            return json.loads(body)
+
         def state(expected):
             record = snapshot()
             return record if record["health"] == expected else None
@@ -274,6 +280,9 @@ def main():
             wait_for("vault readiness", lambda: request(origin, "/healthz")[0] == 200)
             assert request(origin, "/")[0] == 401
             assert request(origin, "/api/v1/status", writer)[0] == 401
+            assert request(origin, "/api/v1/incidents")[0] == 401
+            assert request(origin, "/api/v1/incidents", writer)[0] == 401
+            assert incidents() == {"window_days": 2, "incidents": []}
             assert request(origin, "/api/v1/collectors/test-node/report", credential, b"{}")[0] == 401
             assert request(origin, "/api/v1/collectors/not-enrolled/report", writer, b"{}")[0] == 401
             assert request(origin, "/api/v1/collectors/test-node/report", writer, b'{"checks":[]}')[0] == 422
@@ -327,6 +336,7 @@ def main():
                 and issue["title"] == "Test node · Test service · API" for issue in degraded["issues"]
             )
             assert "w" in app_history(degraded)
+            assert not incidents()["incidents"], "open incidents must not be shown as recovered"
             with Probes.lock:
                 Probes.status = 503
             def failed_app():
@@ -347,11 +357,20 @@ def main():
                 return current if app["health"] == "unknown" and app.get("http_status") == 424 else None
 
             wait_for("application HTTP 424 to report as unconfirmed", unconfirmed_app)
+            assert not any(i["check_id"] == "test-app" for i in incidents()["incidents"])
             with Probes.lock:
                 Probes.status = 200
             recovered = wait_for("recovery to All good", lambda: state("ok"))
             assert "w" in app_history(recovered)
-            print("server warning, app degradation, outage, recovery, and retained incident bar: OK", flush=True)
+            saved_incidents = incidents()["incidents"]
+            assert len(saved_incidents) == 2
+            past = next(i for i in saved_incidents if i["check_id"] == "test-app")
+            assert past["title"] == "Test node · Test service · API" and "429" in past["detail"]
+            observed = {row["sampled_at_ms"]: row["sample"]["health"] for row in history("test-app")}
+            assert observed[past["first_seen_at_ms"]] == "degraded"
+            assert observed[past["recovered_at_ms"]] == "ok"
+            assert past["first_seen_at_ms"] < past["recovered_at_ms"]
+            print("server warning, app degradation, recovery, and recorded incident history: OK", flush=True)
 
         # The collector stays running through the vault outage. Read samples taken in that gap after restart.
         offline_since = time.time_ns() // 1_000_000
@@ -369,6 +388,7 @@ def main():
             assert after_restart["app_history"]["window"] == "52w"
             assert after_restart["app_history"]["bucket_ms"] == 7 * 24 * 3_600_000
             assert "w" in app_history(after_restart)
+            assert incidents()["incidents"] == saved_incidents
             saved = wait_for("queued measurements made while the vault was down", lambda: [
                 sample for sample in history("test-app") if offline_since + 350 < sample["sampled_at_ms"] < back_at - 350
             ])

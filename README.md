@@ -73,6 +73,8 @@ Put `[[applications]]` in the base collector TOML, or load group definitions fro
 
 Each bar shows the **worst recorded app status** in a time interval. Green is up, red is degraded, and gray means no confirmed reading. A green interval is not a guarantee of continuous availability between checks. Hover, tap, or focus a strip and use the arrow keys for its time and result. The current app status is separate: a recovered app can be up now and still show a red bar from earlier.
 
+**Past incidents** appears below Current issues. It shows the latest two recovered check incidents by default, with up to 20 available on expansion. The lookback is seven days or the raw sample retention period, whichever is shorter. “First seen” and “Recovered” are UTC timestamps of the first retained degraded reading in the window and the next healthy reading. Consecutive degraded readings are grouped; missing or unconfirmed readings don’t count as recovery. This history is derived from readings for currently configured checks, not a record of every outage.
+
 The vault keeps bounded summaries separately from raw samples. For example, the 24-hour window shows half-hour bars and the 52-week window shows weekly bars. Intervals are time-aligned; the first and last can overlap a window boundary. Increasing the window does not require raising raw `retention_days`. On upgrade, the vault seeds summaries from retained raw samples for apps in the last known inventory. Time before available records remains gray.
 
 ### Vault HTTP endpoints
@@ -83,6 +85,7 @@ The vault keeps bounded summaries separately from raw samples. For example, the 
 | `GET /` | HTTP Basic, if the dashboard is enabled. |
 | `GET /api/v1/status` | HTTP Basic; current servers, checks, issues, and summarized app history. |
 | `GET /api/v1/history/{collector}/{check}?limit=120` | HTTP Basic; recent stored samples, newest first, up to 1,000. |
+| `GET /api/v1/incidents` | HTTP Basic; up to 20 recovered incidents, newest recovery first, from the last seven days of retained check samples. |
 | `POST /api/v1/collectors/{collector}/report` | Bearer secret unique to the enrolled collector. |
 
 The status API includes shared `app_history` metadata (window label, first aligned bucket timestamp, duration in milliseconds per bucket, and bucket count). Grouped checks include an `application` object with the stable `id` and display `name`. Each application check has a `history` string with one character per bucket, oldest first: `o` up, `w` degraded (including failures recorded as down by older vaults), `?` unconfirmed, and `.` no samples.

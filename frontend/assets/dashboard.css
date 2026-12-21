@@ -174,3 +174,28 @@ a { color: inherit; text-underline-offset: .2em; }
   .app-result { grid-area: result; }
   .timeline { grid-area: history; }
 }
+
+/* Past incidents */
+.overview .verdict { align-content: start; padding-top: 24px; }
+.past-incidents { border-top: 1px solid var(--line); padding-block: 10px 8px; }
+.incidents-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 4px; }
+.incidents-heading h2 { font-size: .98rem; font-weight: 730; }
+.incidents-heading > span { color: var(--muted); font-size: .6875rem; }
+.incident-list { list-style: none; padding: 0; margin: 0; max-block-size: 19rem; overflow: auto; }
+.incident { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 8px; padding: 8px 2px; }
+.incident + .incident { border-top: 1px solid var(--line); }
+.incident .issue-icon { color: var(--state-ink); }
+.incident h3 { font-size: .8125rem; font-weight: 730; letter-spacing: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.incident-meta { display: flex; flex-wrap: wrap; column-gap: 13px; row-gap: 1px; margin-block: 3px 1px; color: var(--muted); font-size: .6875rem; }
+.incident-meta time { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.incident-description { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.incident-detail-link { color: var(--ink); text-decoration: none; }
+.incident-detail-link:hover { text-decoration: underline; }
+.incident-more { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; border: 0; border-radius: 3px; margin: 0 0 0 20px; padding: 0 3px; background: transparent; color: var(--green-ink); cursor: pointer; font: inherit; font-size: .75rem; font-weight: 700; }
+.incident-more:hover { text-decoration: underline; }
+.incident-more svg { width: 13px; height: 13px; transform: rotate(90deg); }
+.incident-more[aria-expanded="true"] svg { transform: rotate(-90deg); }
+@media (max-width: 680px) {
+  .overview .verdict { padding-top: 16px; }
+  .incident-more { min-height: 36px; }
+}
