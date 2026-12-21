@@ -232,6 +232,28 @@ fn default_sysfs() -> PathBuf {
 }
 
 impl Config {
+    /// Use the same host warning policy for existing bind-mounted check files.
+    pub fn apply_sustained_host_warnings(&mut self) -> usize {
+        let mut applied = 0;
+        for check in &mut self.checks {
+            match &check.source {
+                Source::Cpu | Source::Temperature { .. } => {
+                    check.average_over_seconds = Some(1800);
+                    check.limits = Limits {
+                        warn_above: Some(90.0),
+                        ..Limits::default()
+                    };
+                    if !check.label.ends_with(" (30m avg)") && check.label.len() <= 86 {
+                        check.label.push_str(" (30m avg)");
+                    }
+                    applied += 1;
+                }
+                _ => {}
+            }
+        }
+        applied
+    }
+
     pub fn apply_applications(&mut self) -> Result<usize> {
         let mut checks: HashMap<_, _> = self
             .checks
@@ -561,6 +583,43 @@ mod tests {
             checks: vec![ApplicationMember::Id("vault".into())],
         });
         config
+    }
+
+    #[test]
+    fn sustained_host_policy_only_changes_cpu_and_temperature() {
+        let mut config = config();
+        let mut temperature = load_additional_checks(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/optional-checks.toml"
+        )))
+        .unwrap()
+        .remove(0);
+        temperature.average_over_seconds = None;
+        temperature.label = "Temperature".into();
+        temperature.limits.warn_above = Some(80.0);
+        config.checks.push(temperature);
+        assert_eq!(config.apply_sustained_host_warnings(), 2);
+        let checks = config
+            .checks
+            .iter()
+            .map(|check| {
+                (
+                    check.id.as_str(),
+                    (
+                        check.average_over_seconds,
+                        check.limits.warn_above,
+                        check.label.as_str(),
+                    ),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        assert_eq!(checks["cpu"], (Some(1800), Some(90.0), "CPU (30m avg)"));
+        assert_eq!(
+            checks["temperature"],
+            (Some(1800), Some(90.0), "Temperature (30m avg)")
+        );
+        assert_eq!(checks["memory"], (None, Some(85.0), "Memory"));
+        assert_eq!(checks["vault"], (None, Some(500.0), "Health Vault"));
     }
 
     #[test]

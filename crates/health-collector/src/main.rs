@@ -132,6 +132,16 @@ async fn main() -> Result<()> {
             .applications
             .extend(load_applications(std::path::Path::new(&applications))?);
     }
+    if let Some(value) = std::env::var_os("MESH_SUSTAINED_HOST_WARNINGS") {
+        match value.to_str() {
+            Some("true") => {
+                let checks = config.apply_sustained_host_warnings();
+                tracing::info!(checks, "enabled 30-minute CPU and temperature warnings");
+            }
+            Some("false" | "") => {}
+            _ => bail!("MESH_SUSTAINED_HOST_WARNINGS must be true or false"),
+        }
+    }
     let url = config.validate()?;
     let application_groups = config.apply_applications()?;
     let token = required_secret(&config.token_env, 32)?;

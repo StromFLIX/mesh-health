@@ -49,6 +49,7 @@ services:
         condition: service_healthy
     environment:
       MESH_COLLECTOR_TOKEN: ${SERVICE_PASSWORD_64_MESHCOLLECTOR:-}
+      MESH_SUSTAINED_HOST_WARNINGS: ${MESH_SUSTAINED_HOST_WARNINGS:-false}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ./etc/mesh-health/collector.toml:/etc/mesh-health/collector.toml:ro
