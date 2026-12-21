@@ -14,6 +14,7 @@ const icons = {
   warning: 'M10.3 4.7 3.1 17.4a1.6 1.6 0 0 0 1.4 2.4h15a1.6 1.6 0 0 0 1.4-2.4L13.7 4.7a2 2 0 0 0-3.4 0ZM12 9v4m0 3h.01',
   unknown: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Zm-2.4-11.3a2.45 2.45 0 1 1 3.8 2c-.9.55-1.4 1.1-1.4 1.9m0 3.25h.01',
   arrow: 'M4.5 12h14m-5-5 5 5-5 5',
+  chevron: 'm9 6 6 6-6 6',
 };
 const buckets = {
   o: { label: 'Up', state: 'ok', marks: [[1, 16]] },
@@ -419,17 +420,22 @@ function splitApplications(checks) {
 
 function createGroup(server, application) {
   const row = element('li', 'app-group');
-  const header = element('div', 'app-group-header');
-  const title = element('h4');
+  const details = element('details');
+  const summary = element('summary', 'app-group-header');
+  const title = element('span', 'app-group-title');
   title.id = groupHeadingId(server, application);
   const count = element('span', 'app-group-count');
   const status = element('span', 'app-group-status');
   status.append(dot(), element('span'));
-  header.append(title, count, status);
+  summary.append(icon('chevron', 'app-group-chevron'), title, count, status);
   const list = element('ul', 'apps app-group-checks');
   list.setAttribute('aria-labelledby', title.id);
-  row.append(header, list);
-  return { row, title, count, status, list };
+  details.append(summary, list);
+  details.addEventListener('toggle', () => {
+    if (!details.open && selection && list.contains(selection.node)) dismissHistory();
+  });
+  row.append(details);
+  return { row, details, title, count, status, list };
 }
 
 function renderAppRows(views, list, checks, server, range, now) {
@@ -480,7 +486,13 @@ function renderCard(view, server, range, now) {
     const health = checks.some(check => check.health === 'degraded') ? 'degraded'
       : checks.every(check => check.health === 'ok') ? 'ok' : 'unknown';
     group.status.dataset.state = health;
-    syncText(group.status.lastElementChild, health === 'ok' ? 'Up' : states[health].label);
+    const healthy = health === 'ok';
+    syncText(group.status.lastElementChild, healthy ? 'Up' : states[health].label);
+    // Keep manual toggles through polling, but reopen a group when a new problem appears.
+    if (group.health !== health) {
+      group.details.open = !healthy || group.list.contains(document.activeElement);
+      group.health = health;
+    }
     renderAppRows(view.apps, group.list, checks, server.id, range, now);
     const next = view.groups.children[index++] ?? null;
     if (next !== group.row) view.groups.insertBefore(group.row, next);

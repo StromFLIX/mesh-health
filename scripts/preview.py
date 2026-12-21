@@ -29,6 +29,10 @@ def app(ident, label, value, warning=None):
     return check(ident, label, "application", value, warning=warning)
 
 
+def application(ident, name, *checks):
+    return [dict(check, application=dict(id=ident, name=name)) for check in checks]
+
+
 def app_history(apps, window):
     duration, step = WINDOWS[window]
     first = (TIME - duration) // step * step
@@ -73,8 +77,9 @@ def sample_snapshot(incidents, window):
             metric("disk_space", "Disk used", 61), metric("disk_io", "Disk busy", 14),
             metric("fan", "Fan speed", 1920),
             app("gitea", "Gitea", 38), app("build-runner", "Build runner", 61),
-            app("registry", "Container registry", 42), app("grafana", "Grafana", 27),
-            app("prometheus", "Prometheus", 31), app("loki", "Loki", 47),
+            app("registry", "Container registry", 42),
+            *application("observability", "Observability", app("grafana", "Grafana", 27),
+                         app("prometheus", "Prometheus", 31), app("loki", "Loki", 47)),
             app("metrics", "Metrics gateway", 19), app("auth", "Identity service", 55),
             app("webhook", "Webhook relay", 25), app("deploy", "Deploy service", 39),
         ]),
@@ -82,8 +87,10 @@ def sample_snapshot(incidents, window):
             metric("cpu", "CPU", 17), metric("memory", "Memory", 64), metric("temperature", "Temperature", 46),
             metric("disk_space", "Disk used", 73), metric("disk_io", "Disk busy", 26),
             metric("fan", "Fan speed", 1080),
-            app("immich", "Immich", 842 if incidents else 94,
-                "Measured 842 ms; above the 500 ms limit." if incidents else None),
+            *application("immich", "Immich",
+                         app("immich", "Web UI", 842 if incidents else 94,
+                             "Measured 842 ms; above the 500 ms limit." if incidents else None),
+                         app("immich-api", "API", 41)),
             app("paperless", "Paperless", 77), app("syncthing", "Syncthing", 53),
             app("files", "File browser", 22), app("backup", "Backup service", 31),
             app("jellyfin", "Jellyfin", 69), app("minio", "Object storage", 20),
@@ -101,7 +108,9 @@ def sample_snapshot(incidents, window):
     ]
     issues = [
         dict(scope="application" if c["kind"] == "application" else "server", health=c["health"],
-             server_id=s["id"], check_id=c["id"], title=f"{s['name']} · {c['label']}", detail=c["detail"])
+             server_id=s["id"], check_id=c["id"],
+             title=" · ".join(filter(None, (s["name"], c.get("application", {}).get("name"), c["label"]))),
+             detail=c["detail"])
         for s in servers for c in s["checks"] if c["health"] != "ok"
     ]
     history = app_history((c for s in servers for c in s["checks"] if c["kind"] == "application"), window)

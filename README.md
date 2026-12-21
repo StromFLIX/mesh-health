@@ -65,7 +65,7 @@ name = "Example"
 checks = [{ id = "example-api", label = "API" }, "example-web"]
 ```
 
-Members reference existing check IDs. The optional `label` changes only the name shown for that check. A group is local to one collector and can include any application checks, regardless of where they run. Checks not assigned to a group are shown individually. The group shows the worst current state among its members; each check keeps its own latency, history, and issue link. Changing group membership does not reset history.
+Members reference existing check IDs. The optional `label` changes only the name shown for that check. A group is local to one collector and can include any application checks, regardless of where they run. Checks not assigned to a group are shown individually. The group shows the worst current state among its members. Healthy groups collapse to a single row by default; groups with degraded or unconfirmed checks open automatically. Select the group row to show or hide individual checks, each with its own latency, history, and issue link. Changing group membership does not reset history.
 
 Put `[[applications]]` in the base collector TOML, or load group definitions from a file or directory passed as the third configuration path, after the additional-checks path. Restart the collector to apply changes.
 

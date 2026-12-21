@@ -119,8 +119,13 @@ a { color: inherit; text-underline-offset: .2em; }
 .app-groups, .apps { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); margin: 8px 0 0; padding: 0; }
 .app-groups { align-items: start; gap: 10px 22px; }
 .app-group { min-width: 0; border-top: 1px solid var(--line); }
-.app-group-header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 8px; padding-block: 6px 4px; }
-.app-group-header h4 { font-size: .875rem; font-weight: 740; overflow-wrap: anywhere; }
+.app-group-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 34px; padding-block: 5px; cursor: pointer; list-style: none; }
+.app-group-header::-webkit-details-marker { display: none; }
+.app-group-header:focus-visible { outline-offset: -2px; }
+.app-group-title { font-size: .875rem; font-weight: 740; overflow-wrap: anywhere; }
+.app-group-header:hover .app-group-title { text-decoration: underline; }
+.app-group-chevron { width: 14px; height: 14px; color: var(--muted); }
+.app-group details[open] .app-group-chevron { transform: rotate(90deg); }
 .app-group-count { color: var(--muted); font-size: .6875rem; }
 .app-group-status { display: inline-flex; align-items: center; gap: 4px; color: var(--state-ink); font-size: .6875rem; font-weight: 720; }
 .apps.app-group-checks { grid-template-columns: minmax(0, 1fr); margin-top: 0; }
